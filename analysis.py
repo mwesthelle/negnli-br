@@ -1,0 +1,159 @@
+"""Analysis module for NegNLI Lens."""
+
+from pathlib import Path
+
+import torch
+from safetensors.torch import save_file
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+
+class NegNLIAnalyzer:
+    """Main analyzer for NegNLI experiments."""
+
+    def __init__(self, config, model_handler, data_processor):
+        self.config = config
+        self.model_handler = model_handler
+        self.data_processor = data_processor
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        # Define which negation types to process
+        self.negation_type_to_tensors = {
+            "important_filler": {
+                "input_ids": "input_ids_important_filler",
+                "attention_mask": "attention_mask_important_filler",
+            },
+            "non_important_filler": {
+                "input_ids": "input_ids_non_important_filler",
+                "attention_mask": "attention_mask_non_important_filler",
+            },
+            "important_negation": {
+                "input_ids": "input_ids_important_negation",
+                "attention_mask": "attention_mask_important_negation",
+            },
+            "non_important_negation": {
+                "input_ids": "input_ids_non_important_negation",
+                "attention_mask": "attention_mask_non_important_negation",
+            },
+        }
+
+    def process_model(self, model_path: str):
+        """Process a single model through the analysis pipeline."""
+        print(f"Processing model: {model_path}")
+
+        # Load model and tokenizer
+        model, tokenizer = self.model_handler.load_model_and_tokenizer(model_path)
+        model_name = self.model_handler.get_model_name(model_path)
+
+        # Setup data processor with tokenizer
+        self.data_processor.tokenizer = tokenizer
+
+        # Load and process dataset
+        dataset = self.data_processor.load_dataset(
+            self.config.dataset_file_path, self.config.n_samples
+        )
+
+        # Process dataset through build_row and tokenization
+        processed_dataset = dataset.map(self.data_processor.build_row)
+        processed_dataset = processed_dataset.remove_columns(
+            [
+                "premise_without_negation",
+                "premise_with_important_filler",
+                "premise_with_non_important_filler",
+                "premise_with_important_negation",
+                "premise_with_non_important_negation",
+            ]
+        )
+
+        tokenized_dataset = processed_dataset.map(self.data_processor.tokenize_function)
+
+        # Create dataloader
+        dataloader = DataLoader(
+            tokenized_dataset,
+            batch_size=self.config.batch_size,
+            shuffle=True,
+            collate_fn=self.data_processor.collate_fn,
+        )
+
+        # Process each negation type
+        for negation_type in self.negation_type_to_tensors:
+            self._process_negation_type(
+                model, tokenizer, dataloader, negation_type, model_name
+            )
+
+        # Cleanup
+        self.model_handler.cleanup_model(model)
+
+    def _process_negation_type(
+        self, model, tokenizer, dataloader, negation_type, model_name
+    ):
+        """Process a specific negation type."""
+        print(f"  Processing {negation_type}")
+
+        all_last_hidden_states = []
+        all_last_logits = []
+
+        tensor_keys = self.negation_type_to_tensors[negation_type]
+
+        for batch in tqdm(dataloader, desc=negation_type):
+            with torch.inference_mode():
+                input_ids = batch[tensor_keys["input_ids"]].to(self.device)
+                attention_mask = batch[tensor_keys["attention_mask"]].to(self.device)
+
+                # Forward pass
+                batch_outputs = model(
+                    input_ids,
+                    attention_mask=attention_mask,
+                    output_hidden_states=True,
+                    output_logits=True,
+                )
+
+                # Get indices of last tokens before padding
+                seq_lengths = attention_mask.sum(dim=1)
+                last_indices = seq_lengths - 1
+                batch_indices = torch.arange(input_ids.size(0), device=self.device)
+
+                # Extract hidden states and logits at last positions
+                last_hidden_states = batch_outputs.hidden_states[-1]
+                last_token_hidden_states = last_hidden_states[
+                    batch_indices, last_indices
+                ]
+                logits_at_last_position = batch_outputs.logits[
+                    batch_indices, last_indices
+                ]
+
+                all_last_hidden_states.append(last_token_hidden_states)
+                all_last_logits.append(logits_at_last_position)
+
+                # Clear memory
+                del batch_outputs, last_hidden_states
+                torch.cuda.empty_cache()
+
+        # Concatenate all results and save
+        all_last_hidden_states = torch.cat(all_last_hidden_states, dim=0).cpu()
+        all_last_logits = torch.cat(all_last_logits, dim=0).cpu()
+
+        # Save results
+        output_path = Path(self.config.output_dir)
+        hidden_states_file = (
+            output_path / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+        )
+        logits_file = output_path / f"logits_{negation_type}_{model_name}.safetensors"
+
+        save_file(
+            {"last_hidden_states": all_last_hidden_states}, str(hidden_states_file)
+        )
+        save_file({"logits": all_last_logits}, str(logits_file))
+
+        torch.cuda.empty_cache()
+
+    def run_analysis(self):
+        """Run the complete analysis pipeline."""
+        print(f"Starting analysis with {len(self.config.models)} models")
+        print(f"Processing {self.config.n_samples} samples each")
+        print(f"Output directory: {self.config.output_dir}")
+
+        for model_path in self.config.models:
+            self.process_model(model_path)
+
+        print("Analysis complete!")
