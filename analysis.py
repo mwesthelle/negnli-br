@@ -5,11 +5,11 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 from torch.utils.data import DataLoader
-from tqdm import tqdm
+from tqdm.autonotebook import tqdm
 
 
 class NegNLIAnalyzer:
-    """Main analyzer for NegNLI experiments."""
+    """Analyzer for NegNLI experiments."""
 
     def __init__(self, config, model_handler, data_processor):
         self.config = config
