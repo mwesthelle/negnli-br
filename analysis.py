@@ -84,6 +84,10 @@ class NegNLIAnalyzer:
         # Cleanup
         self.model_handler.cleanup_model(model)
 
+        # Delete cached model files from disk
+        print(f"Deleting cached files for {model_path}")
+        self.model_handler.delete_model_cache(model_path)
+
     def _process_negation_type(
         self, model, tokenizer, dataloader, negation_type, model_name
     ):

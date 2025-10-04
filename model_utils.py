@@ -1,4 +1,6 @@
+import shutil
 import subprocess
+from pathlib import Path
 
 import torch
 import transformers
@@ -36,6 +38,37 @@ class ModelHandler:
         """Clean up model and free GPU memory."""
         del model
         torch.cuda.empty_cache()
+
+    def delete_model_cache(self, model_path: str):
+        """Delete the cached model files from disk."""
+        if not self.cache_dir:
+            print("  No cache directory specified, skipping cache deletion")
+            return
+
+        cache_path = Path(self.cache_dir)
+        if not cache_path.exists():
+            print(f"  Cache directory does not exist: {cache_path}")
+            return
+
+        # Extract organization and model name from model_path (e.g., "meta-llama/Llama-3.2-1B")
+        model_name_parts = model_path.replace("/", "--")
+
+        # Find all directories matching this model in the cache
+        # Hugging Face cache uses format: models--{org}--{model}
+        model_cache_prefix = f"models--{model_name_parts}"
+
+        deleted_count = 0
+        for cached_model_dir in cache_path.glob(f"{model_cache_prefix}*"):
+            if cached_model_dir.is_dir():
+                try:
+                    shutil.rmtree(cached_model_dir)
+                    print(f"  Deleted cache: {cached_model_dir.name}")
+                    deleted_count += 1
+                except Exception as e:
+                    print(f"  Error deleting {cached_model_dir}: {e}")
+
+        if deleted_count == 0:
+            print(f"  No cached files found for {model_path}")
 
     def get_model_name(self, model_path: str) -> str:
         """Extract normalized model name from path."""
