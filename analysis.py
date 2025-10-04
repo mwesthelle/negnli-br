@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 from torch.utils.data import DataLoader
-from tqdm.autonotebook import tqdm
+from tqdm.auto import tqdm
 
 
 class NegNLIAnalyzer:
@@ -37,9 +37,10 @@ class NegNLIAnalyzer:
             },
         }
 
-    def process_model(self, model_path: str):
+    def process_model(self, model_path: str, model_pbar=None):
         """Process a single model through the analysis pipeline."""
-        print(f"Processing model: {model_path}")
+        if model_pbar:
+            model_pbar.set_description(f"Processing: {model_path}")
 
         # Load model and tokenizer
         model, tokenizer = self.model_handler.load_model_and_tokenizer(model_path)
@@ -76,30 +77,37 @@ class NegNLIAnalyzer:
         )
 
         # Process each negation type
-        for negation_type in self.negation_type_to_tensors:
+        negation_pbar = tqdm(
+            self.negation_type_to_tensors.keys(),
+            desc="Negation types",
+            leave=False,
+            position=1,
+        )
+        for negation_type in negation_pbar:
+            negation_pbar.set_description(f"  {negation_type}")
             self._process_negation_type(
                 model, tokenizer, dataloader, negation_type, model_name
             )
+        negation_pbar.close()
 
         # Cleanup
         self.model_handler.cleanup_model(model)
 
         # Delete cached model files from disk
-        print(f"Deleting cached files for {model_path}")
+        if model_pbar:
+            model_pbar.set_description(f"Cleaning up: {model_path}")
         self.model_handler.delete_model_cache(model_path)
 
     def _process_negation_type(
         self, model, tokenizer, dataloader, negation_type, model_name
     ):
         """Process a specific negation type."""
-        print(f"  Processing {negation_type}")
-
         all_last_hidden_states = []
         all_last_logits = []
 
         tensor_keys = self.negation_type_to_tensors[negation_type]
 
-        for batch in tqdm(dataloader, desc=negation_type):
+        for batch in tqdm(dataloader, desc="    Batches", leave=False, position=2):
             with torch.inference_mode():
                 input_ids = batch[tensor_keys["input_ids"]].to(self.device)
                 attention_mask = batch[tensor_keys["attention_mask"]].to(self.device)
@@ -156,8 +164,11 @@ class NegNLIAnalyzer:
         print(f"Starting analysis with {len(self.config.models)} models")
         print(f"Processing {self.config.n_samples} samples each")
         print(f"Output directory: {self.config.output_dir}")
+        print()
 
-        for model_path in self.config.models:
-            self.process_model(model_path)
+        model_pbar = tqdm(self.config.models, desc="Models", position=0)
+        for model_path in model_pbar:
+            self.process_model(model_path, model_pbar=model_pbar)
+        model_pbar.close()
 
-        print("Analysis complete!")
+        print("\nAnalysis complete!")
