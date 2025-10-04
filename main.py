@@ -57,9 +57,6 @@ def main():
         analyzer.run_analysis()
     except KeyboardInterrupt:
         print("\nAnalysis interrupted by user")
-    except Exception as e:
-        print(f"\nError during analysis: {e}")
-        raise
 
 
 if __name__ == "__main__":

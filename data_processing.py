@@ -1,9 +1,7 @@
-"""Data processing module for NegNLI Lens analysis."""
-
 from functools import partial
 from string import Template
 from textwrap import dedent
-from typing import Dict, Any
+from typing import Any
 
 import torch
 from datasets import load_dataset, Dataset
@@ -14,23 +12,29 @@ PROMPT_TEMPLATE = Template(
     dedent("""
     Premissa: Sócrates é homem e todo homem é mortal .
     Hipótese: Sócrates é mortal .
-    A. Implicação
-    B. Outro
+    A premissa implica a hipótese (Sim/Não)? Sim
 
-    Resposta: A
+    Premissa: Pedro tem dois irmãos.
+    Hipótese: Pedro é alto.
+    A premissa implica a hipótese (Sim/Não)? Não
 
     Premissa: $premise
     Hipótese: $hypothesis
-    A. Implicação
-    B. Outro
-
-    Resposta:
+    A premissa implica a hipótese (Sim/Não)? 
 """).strip("\n")
 )
 
 
 class DataProcessor:
     """Handles data loading, processing, and tokenization."""
+
+    VARIANTS = [
+        "no_negation",
+        "important_filler",
+        "non_important_filler",
+        "important_negation",
+        "non_important_negation",
+    ]
 
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
@@ -50,7 +54,7 @@ class DataProcessor:
         dataset.set_format(type="torch", columns=columns)
         return dataset.shuffle(seed=42).select(range(n_samples))
 
-    def build_row(self, row: Dict[str, Any]) -> Dict[str, tuple]:
+    def build_row(self, row: dict[str, Any]) -> dict[str, tuple]:
         """Build prompt tuples for each column."""
         hypothesis = row["hypothesis"]
         partial_substitute = partial(PROMPT_TEMPLATE.substitute, hypothesis=hypothesis)
@@ -64,33 +68,17 @@ class DataProcessor:
             "premise_with_non_important_negation",
         ]
 
-        result_keys = [
-            "no_negation",
-            "important_filler",
-            "non_important_filler",
-            "important_negation",
-            "non_important_negation",
-        ]
-
         result = {}
-        for premise_key, result_key in zip(premise_keys, result_keys):
+        for premise_key, result_key in zip(premise_keys, self.VARIANTS):
             prompt = partial_substitute(premise=row[premise_key])
             result[result_key] = tuple(prompt.split(" "))
 
         return result
 
-    def tokenize_function(self, example: Dict[str, tuple]) -> Dict[str, torch.Tensor]:
+    def tokenize_function(self, example: dict[str, tuple]) -> dict[str, torch.Tensor]:
         """Tokenize all variants of the example."""
-        variants = [
-            "no_negation",
-            "important_filler",
-            "non_important_filler",
-            "important_negation",
-            "non_important_negation",
-        ]
-
         result = {}
-        for variant in variants:
+        for variant in self.VARIANTS:
             tokenized = self.tokenizer(
                 example[variant], is_split_into_words=True, return_tensors="pt"
             )
@@ -102,22 +90,14 @@ class DataProcessor:
     def collate_fn(self, batch):
         """Collate function for DataLoader."""
         # Initialize lists for each variant
-        variants = [
-            "no_negation",
-            "important_filler",
-            "non_important_filler",
-            "important_negation",
-            "non_important_negation",
-        ]
-
         collected = {}
-        for variant in variants:
+        for variant in self.VARIANTS:
             collected[f"input_ids_{variant}"] = []
             collected[f"attention_mask_{variant}"] = []
 
         # Collect all tensors
         for example in batch:
-            for variant in variants:
+            for variant in self.VARIANTS:
                 collected[f"input_ids_{variant}"].append(
                     example[f"input_ids_{variant}"]
                 )
@@ -127,7 +107,7 @@ class DataProcessor:
 
         # Pad sequences
         result = {}
-        for variant in variants:
+        for variant in self.VARIANTS:
             result[f"input_ids_{variant}"] = pad_sequence(
                 collected[f"input_ids_{variant}"],
                 batch_first=True,

@@ -1,9 +1,6 @@
-"""Configuration module for NegNLI Lens analysis."""
-
 import argparse
 import os
 from pathlib import Path
-from typing import List, Optional
 
 
 class Config:
@@ -13,10 +10,10 @@ class Config:
         self.dataset_file_path: str = ""
         self.cache_dir: str = ""
         self.output_dir: str = ""
-        self.hf_token: Optional[str] = None
+        self.hf_token: str | None = None
         self.n_samples: int = 1000
         self.batch_size: int = 4
-        self.models: List[str] = []
+        self.models: list[str] = []
         self.check_tokenizers: bool = False
 
     @classmethod

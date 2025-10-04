@@ -1,4 +1,3 @@
-"""Model utilities for NegNLI Lens analysis."""
 import subprocess
 
 import torch
