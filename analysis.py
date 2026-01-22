@@ -20,6 +20,10 @@ class NegNLIAnalyzer:
 
         # Define which negation types to process
         self.negation_type_to_tensors = {
+            "no_negation": {
+                "input_ids": "input_ids_no_negation",
+                "attention_mask": "attention_mask_no_negation",
+            },
             "important_filler": {
                 "input_ids": "input_ids_important_filler",
                 "attention_mask": "attention_mask_important_filler",
@@ -72,11 +76,7 @@ class NegNLIAnalyzer:
         configured_layers = self.config.layers_to_analyze or []
         if configured_layers:
             sanitized_layers = sorted(
-                {
-                    max(0, min(layer, total_layers))
-                    for layer in configured_layers
-                    if layer >= 0
-                }
+                {min(layer, total_layers) for layer in configured_layers if layer >= 0}
             )
             if not sanitized_layers:
                 print(
@@ -140,9 +140,7 @@ class NegNLIAnalyzer:
         )
         for negation_type in negation_pbar:
             negation_pbar.set_description(f"  {negation_type}")
-            self._process_negation_type(
-                model, tokenizer, dataloader, negation_type, model_name
-            )
+            self._process_negation_type(model, dataloader, negation_type, model_name)
         negation_pbar.close()
 
         # Cleanup
@@ -153,9 +151,7 @@ class NegNLIAnalyzer:
             model_pbar.set_description(f"Cleaning up: {model_path}")
         self.model_handler.delete_model_cache(model_path)
 
-    def _process_negation_type(
-        self, model, tokenizer, dataloader, negation_type, model_name
-    ):
+    def _process_negation_type(self, model, dataloader, negation_type, model_name):
         """Process a specific negation type."""
         # Store states for each layer we're analyzing
         all_layer_states = {layer_idx: [] for layer_idx in self.layers_to_analyze}
@@ -203,7 +199,8 @@ class NegNLIAnalyzer:
         for layer_idx in self.layers_to_analyze:
             layer_states = torch.cat(all_layer_states[layer_idx], dim=0).cpu()
             hidden_states_file = (
-                output_path / f"layer_{layer_idx}_hidden_states_{negation_type}_{model_name}.safetensors"
+                output_path
+                / f"layer_{layer_idx}_hidden_states_{negation_type}_{model_name}.safetensors"
             )
             save_file({"hidden_states": layer_states}, str(hidden_states_file))
 
