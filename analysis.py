@@ -198,10 +198,16 @@ class NegNLIAnalyzer:
 
         for layer_idx in self.layers_to_analyze:
             layer_states = torch.cat(all_layer_states[layer_idx], dim=0).cpu()
-            hidden_states_file = (
-                output_path
-                / f"layer_{layer_idx}_hidden_states_{negation_type}_{model_name}.safetensors"
-            )
+            if layer_idx == self.layers_to_analyze[-1]:
+                hidden_states_file = (
+                    output_path
+                    / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+                )
+            else:
+                hidden_states_file = (
+                    output_path
+                    / f"layer_{layer_idx}_hidden_states_{negation_type}_{model_name}.safetensors"
+                )
             save_file({"hidden_states": layer_states}, str(hidden_states_file))
 
         # Save logits
