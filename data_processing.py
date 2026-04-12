@@ -39,9 +39,20 @@ class DataProcessor:
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
 
-    def load_dataset(self, file_path: str, n_samples: int) -> Dataset:
-        """Load and prepare the dataset."""
-        dataset = load_dataset("csv", data_files=file_path)["train"]
+    def load_dataset(self, dataset_name: str, n_samples: int) -> Dataset:
+        """Load and prepare the dataset from HuggingFace."""
+        dataset = load_dataset(dataset_name)["train"]
+
+        def derive_filler_columns(example):
+            example["premise_with_important_filler"] = example[
+                "premise_with_important_negation"
+            ].replace("não", "pois")
+            example["premise_with_non_important_filler"] = example[
+                "premise_with_non_important_negation"
+            ].replace("não", "pois")
+            return example
+
+        dataset = dataset.map(derive_filler_columns)
         columns = [
             "premise_without_negation",
             "premise_with_important_filler",
@@ -51,7 +62,6 @@ class DataProcessor:
             "hypothesis",
         ]
         dataset = dataset.select_columns(columns)
-        dataset.set_format(type="torch", columns=columns)
         return dataset.shuffle(seed=42).select(range(n_samples))
 
     def build_row(self, row: dict[str, Any]) -> dict[str, tuple]:

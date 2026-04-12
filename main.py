@@ -24,7 +24,7 @@ def main():
 
     print("NegNLI Lens Analysis")
     print("=" * 50)
-    print(f"Dataset: {config.dataset_file_path}")
+    print(f"Dataset: {config.dataset_name}")
     print(f"Cache directory: {config.cache_dir}")
     print(f"Output directory: {config.output_dir}")
     print(f"Number of samples: {config.n_samples}")

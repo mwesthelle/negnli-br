@@ -7,7 +7,7 @@ class Config:
     """Configuration class to handle all configurable parameters."""
 
     def __init__(self):
-        self.dataset_file_path: str = ""
+        self.dataset_name: str = "hapaxlegomenon/NegNLI-BR"
         self.cache_dir: str = ""
         self.output_dir: str = ""
         self.hf_token: str | None = None
@@ -22,7 +22,9 @@ class Config:
         """Create configuration from command line arguments."""
         parser = argparse.ArgumentParser(description="NegNLI Lens Analysis")
         parser.add_argument(
-            "--dataset-file", required=True, help="Path to the CSV dataset file"
+            "--dataset",
+            default="hapaxlegomenon/NegNLI-BR",
+            help="HuggingFace dataset name (default: hapaxlegomenon/NegNLI-BR)",
         )
         parser.add_argument(
             "--cache-dir", required=True, help="Directory for HuggingFace cache"
@@ -55,7 +57,7 @@ class Config:
         args = parser.parse_args()
 
         config = cls()
-        config.dataset_file_path = args.dataset_file
+        config.dataset_name = args.dataset
         config.cache_dir = args.cache_dir
         config.output_dir = args.output_dir
         config.hf_token = args.hf_token or os.getenv("HF_TOKEN")
