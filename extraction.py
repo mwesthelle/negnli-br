@@ -1,4 +1,4 @@
-"""Analysis module for NegNLI Lens."""
+"""Representation extraction module for NegNLI Lens."""
 
 from pathlib import Path
 
@@ -8,8 +8,8 @@ from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 
-class NegNLIAnalyzer:
-    """Analyzer for NegNLI experiments."""
+class RepresentationExtractor:
+    """Extracts hidden states and logits from models for NegNLI experiments."""
 
     def __init__(self, config, model_handler, data_processor):
         self.config = config

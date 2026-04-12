@@ -11,7 +11,7 @@ import torch
 from config import Config
 from model_utils import ModelHandler, get_nvidia_smi_output
 from data_processing import DataProcessor, check_tokenizer_compatibility
-from analysis import NegNLIAnalyzer
+from extraction import RepresentationExtractor
 
 
 def main():
@@ -50,7 +50,7 @@ def main():
     # Initialize components
     model_handler = ModelHandler(config.cache_dir)
     data_processor = DataProcessor(tokenizer=None)  # Will be set per model
-    analyzer = NegNLIAnalyzer(config, model_handler, data_processor)
+    analyzer = RepresentationExtractor(config, model_handler, data_processor)
 
     # Run analysis
     try:
