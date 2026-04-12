@@ -15,7 +15,6 @@ class Config:
         self.batch_size: int = 4
         self.models: list[str] = []
         self.check_tokenizers: bool = False
-        self.layers_to_analyze: list[int] | None = None
 
     @classmethod
     def from_args(cls):
@@ -47,13 +46,6 @@ class Config:
             action="store_true",
             help="Check tokenizer compatibility",
         )
-        parser.add_argument(
-            "--layers",
-            type=int,
-            nargs="+",
-            help="Optional transformer layer indices to capture hidden states for",
-        )
-
         args = parser.parse_args()
 
         config = cls()
@@ -65,7 +57,6 @@ class Config:
         config.batch_size = args.batch_size
         config.models = args.models
         config.check_tokenizers = args.check_tokenizers
-        config.layers_to_analyze = args.layers
 
         return config
 

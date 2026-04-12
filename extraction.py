@@ -16,7 +16,6 @@ class RepresentationExtractor:
         self.model_handler = model_handler
         self.data_processor = data_processor
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.layers_to_analyze: list[int] = []
 
         # Define which negation types to process
         self.negation_type_to_tensors = {
@@ -42,26 +41,6 @@ class RepresentationExtractor:
             },
         }
 
-    def _get_total_layers(self, model):
-        """Return the number of transformer layers exposed by the model."""
-        if hasattr(model.config, "num_hidden_layers"):
-            return model.config.num_hidden_layers
-        if hasattr(model.config, "n_layer"):
-            return model.config.n_layer
-
-        # Fallback: infer from hidden states
-        dummy_input = torch.ones(1, 10, dtype=torch.long, device=self.device)
-        with torch.no_grad():
-            outputs = model(dummy_input, output_hidden_states=True)
-        return len(outputs.hidden_states) - 1  # exclude embedding layer
-
-    @staticmethod
-    def _select_default_layers(total_layers: int):
-        """Select default key layers based on model depth."""
-        key_percentages = [0, 0.25, 0.5, 0.75, 1.0]
-        key_layers = [int(p * total_layers) for p in key_percentages]
-        return sorted({max(0, min(layer, total_layers)) for layer in key_layers})
-
     def process_model(self, model_path: str, model_pbar=None):
         """Process a single model through the analysis pipeline."""
         if model_pbar:
@@ -70,36 +49,6 @@ class RepresentationExtractor:
         # Load model and tokenizer
         model, tokenizer = self.model_handler.load_model_and_tokenizer(model_path)
         model_name = self.model_handler.get_model_name(model_path)
-
-        # Determine layers to analyze for this specific model
-        total_layers = self._get_total_layers(model)
-        configured_layers = self.config.layers_to_analyze or []
-        if configured_layers:
-            sanitized_layers = sorted(
-                {min(layer, total_layers) for layer in configured_layers if layer >= 0}
-            )
-            if not sanitized_layers:
-                print(
-                    f"  Warning: no valid layers from {configured_layers}; falling back to defaults."
-                )
-                self.layers_to_analyze = self._select_default_layers(total_layers)
-            else:
-                invalid = [
-                    layer
-                    for layer in configured_layers
-                    if layer < 0 or layer > total_layers
-                ]
-                if invalid:
-                    print(
-                        f"  Warning: adjusted out-of-range layers {invalid} to fit 0-{total_layers}"
-                    )
-                self.layers_to_analyze = sanitized_layers
-        else:
-            self.layers_to_analyze = self._select_default_layers(total_layers)
-
-        print(
-            f"  Analyzing layers: {self.layers_to_analyze} (model depth: {total_layers})"
-        )
 
         # Setup data processor with tokenizer
         self.data_processor.tokenizer = tokenizer
@@ -153,8 +102,7 @@ class RepresentationExtractor:
 
     def _process_negation_type(self, model, dataloader, negation_type, model_name):
         """Process a specific negation type."""
-        # Store states for each layer we're analyzing
-        all_layer_states = {layer_idx: [] for layer_idx in self.layers_to_analyze}
+        all_last_hidden_states = []
         all_last_logits = []
 
         tensor_keys = self.negation_type_to_tensors[negation_type]
@@ -177,40 +125,29 @@ class RepresentationExtractor:
                 last_indices = seq_lengths - 1
                 batch_indices = torch.arange(input_ids.size(0), device=self.device)
 
-                # Extract hidden states from selected layers
-                for layer_idx in self.layers_to_analyze:
-                    layer_hidden_states = batch_outputs.hidden_states[layer_idx]
-                    last_token_states = layer_hidden_states[batch_indices, last_indices]
-                    all_layer_states[layer_idx].append(last_token_states)
-
-                # Extract logits
-                logits_at_last_position = batch_outputs.logits[
-                    batch_indices, last_indices
-                ]
-                all_last_logits.append(logits_at_last_position)
+                # Extract last-layer hidden states and logits
+                last_hidden_states = batch_outputs.hidden_states[-1]
+                all_last_hidden_states.append(
+                    last_hidden_states[batch_indices, last_indices]
+                )
+                all_last_logits.append(
+                    batch_outputs.logits[batch_indices, last_indices]
+                )
 
                 # Clear memory
-                del batch_outputs
+                del batch_outputs, last_hidden_states
                 torch.cuda.empty_cache()
 
-        # Save results for each layer
+        # Save results
         output_path = Path(self.config.output_dir)
 
-        for layer_idx in self.layers_to_analyze:
-            layer_states = torch.cat(all_layer_states[layer_idx], dim=0).cpu()
-            if layer_idx == self.layers_to_analyze[-1]:
-                hidden_states_file = (
-                    output_path
-                    / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
-                )
-            else:
-                hidden_states_file = (
-                    output_path
-                    / f"layer_{layer_idx}_hidden_states_{negation_type}_{model_name}.safetensors"
-                )
-            save_file({"hidden_states": layer_states}, str(hidden_states_file))
+        all_last_hidden_states = torch.cat(all_last_hidden_states, dim=0).cpu()
+        hidden_states_file = (
+            output_path
+            / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+        )
+        save_file({"hidden_states": all_last_hidden_states}, str(hidden_states_file))
 
-        # Save logits
         all_last_logits = torch.cat(all_last_logits, dim=0).cpu()
         logits_file = output_path / f"logits_{negation_type}_{model_name}.safetensors"
         save_file({"logits": all_last_logits}, str(logits_file))
