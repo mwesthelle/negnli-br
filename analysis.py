@@ -1,0 +1,339 @@
+"""Results analysis for NegNLI Lens.
+
+Loads safetensors outputs from the extraction pipeline, computes accuracies
+with bootstrap confidence intervals, calculates average treatment effects
+(ATE), and generates CSV results and Altair visualizations.
+"""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from scipy.stats import hmean
+from tqdm.auto import tqdm
+from transformers import AutoTokenizer
+
+from analysis_utils import bootstrap_ci, create_ate_plot, load_st_from_file
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+NEGATION_TYPES = [
+    "no_negation",
+    "important_negation",
+    "non_important_negation",
+    "important_filler",
+    "non_important_filler",
+]
+
+MODEL_FAMILIES = ["gemma-3", "olmo-2", "qwen3", "tucano"]
+
+BASE_MODELS = [
+    "Qwen/Qwen3-1.7B-Base",
+    "Qwen/Qwen3-8B-Base",
+    "Qwen/Qwen3-14B-Base",
+    "Qwen/Qwen3-30B-A3B-Base",
+    "allenai/OLMo-2-0425-1B",
+    "allenai/OLMo-2-1124-7B",
+    "allenai/OLMo-2-1124-13B",
+    "allenai/OLMo-2-0325-32B",
+    "TucanoBR/Tucano-2b4",
+    "google/gemma-3-1b-pt",
+    "google/gemma-3-4b-pt",
+    "google/gemma-3-12b-pt",
+    "google/gemma-3-27b-pt",
+]
+
+INSTRUCT_MODELS = [
+    "Qwen/Qwen3-1.7B",
+    "Qwen/Qwen3-8B",
+    "Qwen/Qwen3-14B",
+    "Qwen/Qwen3-30B-A3B",
+    "allenai/OLMo-2-0425-1B-SFT",
+    "allenai/OLMo-2-1124-7B-Instruct",
+    "allenai/OLMo-2-1124-13B-Instruct",
+    "allenai/OLMo-2-0325-32B-Instruct",
+    "TucanoBR/Tucano-2b4-Instruct",
+    "google/gemma-3-1b-it",
+    "google/gemma-3-4b-it",
+    "google/gemma-3-12b-it",
+    "google/gemma-3-27b-it",
+]
+
+# ---------------------------------------------------------------------------
+# Helper functions
+# ---------------------------------------------------------------------------
+
+
+def normalize_model_name(model_name: str) -> str:
+    """Normalize 'Qwen/Qwen3-1.7B-Base' to 'qwen3-1.7b-base'."""
+    return model_name.split("/")[-1].lower()
+
+
+def get_human_readable_model_name(model_name: str) -> str:
+    """Convert 'Qwen/Qwen3-1.7B-Base' to 'Qwen3 1.7B Base'."""
+    base_name = model_name.split("/")[1]
+    parts = base_name.replace("-", " ").split()
+    formatted = []
+    for part in parts[1:]:
+        formatted.append(part.capitalize() if len(part) > 3 else part.upper())
+    return f"{parts[0]} {' '.join(formatted)}"
+
+
+def make_logits_filename(model_name: str, negation_type: str) -> str:
+    return f"logits_{negation_type}_{model_name}.safetensors"
+
+
+def make_hidden_states_filename(model_name: str, negation_type: str) -> str:
+    return f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+
+
+def load_model_tensors(
+    normalized_name: str, input_dir: str, device: torch.device
+) -> dict[str, dict[str, torch.Tensor]]:
+    """Load all logits and hidden-state tensors for a single model.
+
+    Returns a nested dict keyed by negation type, each containing
+    ``"logits"`` and ``"hidden_states"`` tensors.
+    """
+    tensors: dict[str, dict[str, torch.Tensor]] = {}
+    for neg_type in NEGATION_TYPES:
+        logits = load_st_from_file(
+            make_logits_filename(normalized_name, neg_type), input_dir
+        ).to(device)
+        hidden = load_st_from_file(
+            make_hidden_states_filename(normalized_name, neg_type), input_dir
+        ).to(device)
+        tensors[neg_type] = {"logits": logits, "hidden_states": hidden}
+    return tensors
+
+
+def compute_accuracy(
+    next_token_ids: torch.Tensor,
+    target_token_id: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, np.floating, np.floating, np.floating]:
+    """Compute accuracy with bootstrap confidence interval.
+
+    Returns ``(correctness_mask, mean, ci_low, ci_high)``.
+    """
+    correctness = (next_token_ids == target_token_id).float().to(device)
+    mean, ci_low, ci_high = bootstrap_ci(correctness)
+    return correctness, mean, ci_low, ci_high
+
+
+# ---------------------------------------------------------------------------
+# Processing functions
+# ---------------------------------------------------------------------------
+
+
+def process_single_model(model_name: str, input_dir: str, device: torch.device) -> dict:
+    """Run the full analysis for a single model and return its results dict."""
+    normalized_name = normalize_model_name(model_name)
+
+    # Load tokenizer
+    kwargs = {}
+    if model_name.startswith("allenai"):
+        kwargs["add_prefix_space"] = True
+    tokenizer = AutoTokenizer.from_pretrained(model_name, **kwargs)
+
+    # Load tensors
+    tensors = load_model_tensors(normalized_name, input_dir, device)
+
+    # --- ITE (Individual Treatment Effects) ---
+    no_neg_hs = tensors["no_negation"]["hidden_states"]
+    ite_important = torch.mean(
+        tensors["important_negation"]["hidden_states"] - no_neg_hs, dim=-1
+    )
+    ite_important_baseline = torch.mean(
+        tensors["important_filler"]["hidden_states"] - no_neg_hs, dim=-1
+    )
+    ite_non_important = torch.mean(
+        tensors["non_important_negation"]["hidden_states"] - no_neg_hs, dim=-1
+    )
+    ite_non_important_baseline = torch.mean(
+        tensors["non_important_filler"]["hidden_states"] - no_neg_hs, dim=-1
+    )
+
+    # --- Predictions ---
+    next_ids_no_neg = torch.argmax(tensors["no_negation"]["logits"], dim=-1)
+    next_ids_imp_neg = torch.argmax(tensors["important_negation"]["logits"], dim=-1)
+    next_ids_nonimp_neg = torch.argmax(
+        tensors["non_important_negation"]["logits"], dim=-1
+    )
+
+    # Token IDs for "Sim" and "Não"
+    sim_token_ids = tokenizer.encode("Sim", add_special_tokens=False)
+    assert len(sim_token_ids) == 1, (
+        f"Expected single token for 'Sim', got {sim_token_ids}"
+    )
+    sim_token_id = sim_token_ids[0]
+
+    nao_token_ids = tokenizer.encode("Não", add_special_tokens=False)
+    assert len(nao_token_ids) == 1, (
+        f"Expected single token for 'Não', got {nao_token_ids}"
+    )
+    nao_token_id = nao_token_ids[0]
+
+    # --- Accuracies ---
+    is_correct_no_neg, acc_no_neg, acc_no_neg_lo, acc_no_neg_hi = compute_accuracy(
+        next_ids_no_neg, sim_token_id, device
+    )
+    is_correct_imp_neg, acc_imp_neg, acc_imp_neg_lo, acc_imp_neg_hi = compute_accuracy(
+        next_ids_imp_neg, nao_token_id, device
+    )
+    is_correct_nonimp_neg, acc_nonimp_neg, acc_nonimp_neg_lo, acc_nonimp_neg_hi = (
+        compute_accuracy(next_ids_nonimp_neg, sim_token_id, device)
+    )
+
+    # Harmonic mean of the three accuracies
+    if acc_no_neg > 0 and acc_imp_neg > 0 and acc_nonimp_neg > 0:
+        accuracy_harmonic_mean = hmean([acc_no_neg, acc_imp_neg, acc_nonimp_neg])
+    else:
+        accuracy_harmonic_mean = 0.0
+
+    # --- ATE (Average Treatment Effect) ---
+    mean_imp, lo_imp, hi_imp = bootstrap_ci(ite_important - ite_important_baseline)
+    mean_nonimp, lo_nonimp, hi_nonimp = bootstrap_ci(
+        ite_non_important - ite_non_important_baseline
+    )
+
+    return {
+        "accuracy_harmonic_mean": accuracy_harmonic_mean,
+        "accuracy_no_negation": acc_no_neg,
+        "accuracy_no_negation_ci_low": acc_no_neg_lo,
+        "accuracy_no_negation_ci_high": acc_no_neg_hi,
+        "accuracy_important_negation": acc_imp_neg,
+        "accuracy_important_negation_ci_low": acc_imp_neg_lo,
+        "accuracy_important_negation_ci_high": acc_imp_neg_hi,
+        "accuracy_non_important_negation": acc_nonimp_neg,
+        "accuracy_non_important_negation_ci_low": acc_nonimp_neg_lo,
+        "accuracy_non_important_negation_ci_high": acc_nonimp_neg_hi,
+        "ate_important_mean": mean_imp,
+        "ate_important_ci_low": lo_imp,
+        "ate_important_ci_high": hi_imp,
+        "ate_non_important_mean": mean_nonimp,
+        "ate_non_important_ci_low": lo_nonimp,
+        "ate_non_important_ci_high": hi_nonimp,
+        "n_correct_important": int(is_correct_imp_neg.sum().item()),
+        "n_incorrect_important": int((1 - is_correct_imp_neg).sum().item()),
+        "n_correct_non_important": int(is_correct_nonimp_neg.sum().item()),
+        "n_incorrect_non_important": int((1 - is_correct_nonimp_neg).sum().item()),
+    }
+
+
+def build_results_dataframes(
+    results: dict,
+    base_models: list[str],
+    instruct_models: list[str],
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Build the main results DataFrame and split into pretrained / instruct."""
+    results_df = pd.DataFrame(results).T
+
+    # Build a lookup from normalized name -> original name
+    all_models = base_models + instruct_models
+    normalized_to_original = {normalize_model_name(m): m for m in all_models}
+
+    tmp_df = results_df.reset_index(names="model")
+
+    # Model family
+    model_family = tmp_df["model"].apply(
+        lambda x: next((f for f in MODEL_FAMILIES if f in x), None)
+    )
+    model_family = (
+        model_family.str.title().str.replace("-", " ").str.replace("Qwen3", "Qwen 3")
+    )
+    tmp_df.insert(0, "model_family", model_family)
+
+    # Model size
+    model_size = (
+        tmp_df["model"].str.extract(r"(\d+(?:\.\d+)?b)")[0].str.replace("b", "")
+    )
+    tmp_df.insert(2, "model_size", model_size)
+
+    # Split
+    normalized_base = [normalize_model_name(m) for m in base_models]
+    normalized_instruct = [normalize_model_name(m) for m in instruct_models]
+    pretrained_df = tmp_df[tmp_df["model"].isin(normalized_base)].copy()
+    instruct_df = tmp_df[tmp_df["model"].isin(normalized_instruct)].copy()
+
+    # Human-readable names
+    readable_names = {
+        n: get_human_readable_model_name(o) for n, o in normalized_to_original.items()
+    }
+    pretrained_df["model"] = pretrained_df["model"].map(readable_names)
+    instruct_df["model"] = instruct_df["model"].map(readable_names)
+
+    return results_df, pretrained_df, instruct_df
+
+
+def generate_plots(
+    pretrained_df: pd.DataFrame,
+    instruct_df: pd.DataFrame,
+    output_dir: str,
+) -> dict:
+    """Generate all ATE plots and return them as a dict."""
+    charts = {}
+    for model_type, df in [("instruct", instruct_df), ("pretrained", pretrained_df)]:
+        for importance in ["important", "non_important"]:
+            is_post_trained = model_type == "instruct"
+            chart = create_ate_plot(
+                df, model_type, importance, is_post_trained, output_dir
+            )
+            charts[f"{model_type}_{importance}"] = chart
+    return charts
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="NegNLI Lens Results Analysis")
+    parser.add_argument(
+        "--input-dir",
+        required=True,
+        help="Directory containing safetensors files from extraction",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="output",
+        help="Directory for results CSV and plots (default: output)",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    models = BASE_MODELS + INSTRUCT_MODELS
+
+    results = {}
+    for model_name in tqdm(models, desc="Processing models"):
+        normalized = normalize_model_name(model_name)
+        tqdm.write(f"Processing {normalized}...")
+        results[normalized] = process_single_model(model_name, args.input_dir, device)
+        tqdm.write(f"  ✓ Completed {normalized}")
+
+    results_df, pretrained_df, instruct_df = build_results_dataframes(
+        results, BASE_MODELS, INSTRUCT_MODELS
+    )
+
+    output_path = Path(args.output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    results_df.to_csv(output_path / "results.csv")
+
+    plots_dir = str(output_path / "plots")
+    generate_plots(pretrained_df, instruct_df, plots_dir)
+
+    print(f"\nResults saved to {output_path / 'results.csv'}")
+    print(f"Plots saved to {plots_dir}/")
+
+
+if __name__ == "__main__":
+    main()
