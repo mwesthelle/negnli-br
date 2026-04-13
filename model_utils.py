@@ -1,3 +1,4 @@
+import gc
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,9 +36,13 @@ class ModelHandler:
         return model, tokenizer
 
     def cleanup_model(self, model):
-        """Clean up model and free GPU memory."""
+        """Clean up model and free device memory."""
         del model
-        torch.cuda.empty_cache()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
     def delete_model_cache(self, model_path: str):
         """Delete the cached model files from disk."""
@@ -60,12 +65,12 @@ class ModelHandler:
         deleted_count = 0
         for cached_model_dir in cache_path.glob(f"{model_cache_prefix}*"):
             if cached_model_dir.is_dir():
-                try:
-                    shutil.rmtree(cached_model_dir)
+                shutil.rmtree(cached_model_dir, ignore_errors=True)
+                if not cached_model_dir.exists():
                     print(f"  Deleted cache: {cached_model_dir.name}")
                     deleted_count += 1
-                except Exception as e:
-                    print(f"  Error deleting {cached_model_dir}: {e}")
+                else:
+                    print(f"  Warning: could not fully remove {cached_model_dir.name}")
 
         if deleted_count == 0:
             print(f"  No cached files found for {model_path}")

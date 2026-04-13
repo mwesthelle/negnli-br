@@ -15,7 +15,7 @@ class RepresentationExtractor:
         self.config = config
         self.model_handler = model_handler
         self.data_processor = data_processor
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device: torch.device | None = None
 
         # Define which negation types to process
         self.negation_type_to_tensors = {
@@ -49,6 +49,7 @@ class RepresentationExtractor:
         # Load model and tokenizer
         model, tokenizer = self.model_handler.load_model_and_tokenizer(model_path)
         model_name = self.model_handler.get_model_name(model_path)
+        self.device = next(model.parameters()).device
 
         # Setup data processor with tokenizer
         self.data_processor.tokenizer = tokenizer
@@ -71,6 +72,7 @@ class RepresentationExtractor:
         )
 
         tokenized_dataset = processed_dataset.map(self.data_processor.tokenize_function)
+        tokenized_dataset.set_format(type="torch")
 
         # Create dataloader
         dataloader = DataLoader(

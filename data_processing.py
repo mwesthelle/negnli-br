@@ -42,6 +42,10 @@ class DataProcessor:
     def load_dataset(self, dataset_name: str, n_samples: int) -> Dataset:
         """Load and prepare the dataset from HuggingFace."""
         dataset = load_dataset(dataset_name)["train"]
+        dataset = dataset.rename_column(
+            "premise_with_unimportant_negation",
+            "premise_with_non_important_negation",
+        )
 
         def derive_filler_columns(example):
             example["premise_with_important_filler"] = example[
