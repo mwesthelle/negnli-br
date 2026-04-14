@@ -35,7 +35,7 @@ uv run python main.py \
 | `--n-samples` | no | all | Number of samples to process |
 | `--batch-size` | no | `4` | Batch size |
 | `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
-| `--check-tokenizers` | no | | Check tokenizer compatibility |
+| `--check-tokenizers` | no | | Verify that "pois" (filler word) tokenizes to the same number of tokens as "não" across all models |
 
 ### 2. Analysis
 
