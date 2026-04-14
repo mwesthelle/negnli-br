@@ -1,70 +1,53 @@
-# NegNLI Lens Analysis
+# NegNLI Lens
 
-This project analyzes language models' understanding of negation using the NegNLI dataset with controlled interventions.
+Code to reproduce the results in the paper *"NegNLI-BR: A Brazilian Portuguese Benchmark for Negation in Natural Language Inference"*.
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync
+```
 
 ## Usage
 
-Run the analysis with the following command:
+### 1. Extraction
+
+Extract hidden states and logits from language models using the [hapaxlegomenon/NegNLI-BR](https://huggingface.co/datasets/hapaxlegomenon/NegNLI-BR) dataset:
 
 ```bash
-python main.py \
-    --dataset-file /path/to/your/dataset.csv \
-    --cache-dir /path/to/cache \
-    --output-dir /path/to/output \
-    --models "Qwen/Qwen2.5-3B" "Qwen/Qwen2.5-7B" \
+uv run python main.py \
+    --cache-dir ./cache \
+    --output-dir ./outputs \
+    --models allenai/OLMo-2-0425-1B allenai/OLMo-2-0425-1B-SFT \
     --n-samples 1000 \
     --batch-size 4
 ```
 
-### Required Arguments
+#### Arguments
 
-- `--dataset-file`: Path to the CSV dataset file
-- `--cache-dir`: Directory for HuggingFace cache files
-- `--output-dir`: Directory where results will be saved
-- `--models`: List of model names to process
+| Argument | Required | Default | Description |
+|---|---|---|---|
+| `--cache-dir` | yes | | Directory for HuggingFace cache |
+| `--output-dir` | yes | | Directory for safetensors output |
+| `--models` | yes | | Model names to process |
+| `--dataset` | no | `hapaxlegomenon/NegNLI-BR` | HuggingFace dataset name |
+| `--n-samples` | no | `1000` | Number of samples to process |
+| `--batch-size` | no | `4` | Batch size |
+| `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
+| `--check-tokenizers` | no | | Check tokenizer compatibility |
 
-### Optional Arguments
+### 2. Analysis
 
-- `--hf-token`: HuggingFace token (can also be set via HF_TOKEN environment variable)
-- `--n-samples`: Number of samples to process (default: 1000)
-- `--batch-size`: Batch size for processing (default: 4)
-- `--check-tokenizers`: Check tokenizer compatibility before processing
-
-## Example
+Compute accuracies, treatment effects, and generate plots from the extraction outputs:
 
 ```bash
-python main.py \
-    --dataset-file ./neg_nli_dataset_with_interventions_and_fillers_pois.csv \
-    --cache-dir ./cache \
-    --output-dir ./results \
-    --models "Qwen/Qwen2.5-3B" "allenai/OLMo-2-0425-1B" "TucanoBR/Tucano-2b4" \
-    --n-samples 500 \
-    --batch-size 2 \
-    --check-tokenizers
+uv run python analysis.py \
+    --input-dir ./outputs \
+    --output-dir ./results
 ```
 
-## Output
-
-The script will generate `.safetensors` files in the output directory containing:
-- Last hidden states for each negation type and model
-- Logits for each negation type and model
-
-Files are named following the pattern:
-- `last_hidden_states_{negation_type}_{model_name}.safetensors`
-- `logits_{negation_type}_{model_name}.safetensors`
-
-Where `negation_type` is one of:
-- `important_filler`
-- `non_important_filler`  
-- `important_negation`
-- `non_important_negation`
-
-## Dataset Format
-
-The dataset should be a CSV file with the following columns:
-- `premise_without_negation`
-- `premise_with_important_filler`
-- `premise_with_non_important_filler`
-- `premise_with_important_negation`
-- `premise_with_non_important_negation`
-- `hypothesis`
+This produces:
+- `results.csv` with per-model accuracy metrics, bootstrap CIs, and ATE statistics
+- ATE plots in `results/plots/`
