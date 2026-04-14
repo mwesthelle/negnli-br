@@ -159,7 +159,8 @@ class RepresentationExtractor:
     def run_analysis(self):
         """Run the complete analysis pipeline."""
         print(f"Starting analysis with {len(self.config.models)} models")
-        print(f"Processing {self.config.n_samples} samples each")
+        n = self.config.n_samples
+        print(f"Processing {n} samples each" if n else "Processing full dataset")
         print(f"Output directory: {self.config.output_dir}")
         print()
 

@@ -11,7 +11,7 @@ class Config:
         self.cache_dir: str = ""
         self.output_dir: str = ""
         self.hf_token: str | None = None
-        self.n_samples: int = 1000
+        self.n_samples: int | None = None
         self.batch_size: int = 4
         self.models: list[str] = []
         self.check_tokenizers: bool = False
@@ -33,7 +33,7 @@ class Config:
         )
         parser.add_argument("--hf-token", help="HuggingFace token (env var: HF_TOKEN)")
         parser.add_argument(
-            "--n-samples", type=int, default=1000, help="Number of samples to process"
+            "--n-samples", type=int, default=None, help="Number of samples to process (default: full dataset)"
         )
         parser.add_argument(
             "--batch-size", type=int, default=4, help="Batch size for processing"

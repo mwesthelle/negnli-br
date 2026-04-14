@@ -27,7 +27,7 @@ def main():
     print(f"Dataset: {config.dataset_name}")
     print(f"Cache directory: {config.cache_dir}")
     print(f"Output directory: {config.output_dir}")
-    print(f"Number of samples: {config.n_samples}")
+    print(f"Number of samples: {config.n_samples or 'all'}")
     print(f"Batch size: {config.batch_size}")
     print(f"Models to process: {len(config.models)}")
     for model in config.models:

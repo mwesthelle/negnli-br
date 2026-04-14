@@ -39,7 +39,7 @@ class DataProcessor:
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
 
-    def load_dataset(self, dataset_name: str, n_samples: int) -> Dataset:
+    def load_dataset(self, dataset_name: str, n_samples: int | None = None) -> Dataset:
         """Load and prepare the dataset from HuggingFace."""
         dataset = load_dataset(dataset_name)["train"]
         dataset = dataset.rename_column(
@@ -66,7 +66,10 @@ class DataProcessor:
             "hypothesis",
         ]
         dataset = dataset.select_columns(columns)
-        return dataset.shuffle(seed=42).select(range(n_samples))
+        dataset = dataset.shuffle(seed=42)
+        if n_samples is not None:
+            dataset = dataset.select(range(n_samples))
+        return dataset
 
     def build_row(self, row: dict[str, Any]) -> dict[str, tuple]:
         """Build prompt tuples for each column."""
