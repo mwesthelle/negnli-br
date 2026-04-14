@@ -21,7 +21,6 @@ uv run python main.py \
     --cache-dir ./cache \
     --output-dir ./outputs \
     --models allenai/OLMo-2-0425-1B allenai/OLMo-2-0425-1B-SFT \
-    --n-samples 1000 \
     --batch-size 4
 ```
 
@@ -33,7 +32,7 @@ uv run python main.py \
 | `--output-dir` | yes | | Directory for safetensors output |
 | `--models` | yes | | Model names to process |
 | `--dataset` | no | `hapaxlegomenon/NegNLI-BR` | HuggingFace dataset name |
-| `--n-samples` | no | `1000` | Number of samples to process |
+| `--n-samples` | no | all | Number of samples to process |
 | `--batch-size` | no | `4` | Batch size |
 | `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
 | `--check-tokenizers` | no | | Check tokenizer compatibility |
