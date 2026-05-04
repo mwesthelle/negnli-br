@@ -142,16 +142,19 @@ class RepresentationExtractor:
 
         # Save results
         output_path = Path(self.config.output_dir)
+        suffix = self.config.prompt_suffix
 
         all_last_hidden_states = torch.cat(all_last_hidden_states, dim=0).cpu()
         hidden_states_file = (
             output_path
-            / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+            / f"last_hidden_states_{negation_type}_{model_name}_{suffix}.safetensors"
         )
         save_file({"hidden_states": all_last_hidden_states}, str(hidden_states_file))
 
         all_last_logits = torch.cat(all_last_logits, dim=0).cpu()
-        logits_file = output_path / f"logits_{negation_type}_{model_name}.safetensors"
+        logits_file = (
+            output_path / f"logits_{negation_type}_{model_name}_{suffix}.safetensors"
+        )
         save_file({"logits": all_last_logits}, str(logits_file))
 
         torch.cuda.empty_cache()

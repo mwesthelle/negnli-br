@@ -36,6 +36,7 @@ uv run python main.py \
 | `--batch-size` | no | `4` | Batch size |
 | `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
 | `--check-tokenizers` | no | | Verify that "pois" (filler word) tokenizes to the same number of tokens as "não" across all models |
+| `--two-shot` / `--no-two-shot` | no | `--two-shot` | Use two-shot (default) or zero-shot prompting; output filenames are suffixed with `_two-shot` or `_zero-shot` accordingly |
 
 ### 2. Analysis
 
@@ -46,6 +47,10 @@ uv run python analysis.py \
     --input-dir ./outputs \
     --output-dir ./results
 ```
+
+`analysis.py` accepts the same `--two-shot` / `--no-two-shot` flag (default
+`--two-shot`) and must match the prompt mode used during extraction so it
+loads the right artifacts.
 
 This produces:
 - `results.csv` with per-model accuracy metrics, bootstrap CIs, and ATE statistics

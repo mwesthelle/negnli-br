@@ -15,6 +15,12 @@ class Config:
         self.batch_size: int = 4
         self.models: list[str] = []
         self.check_tokenizers: bool = False
+        self.two_shot: bool = True
+
+    @property
+    def prompt_suffix(self) -> str:
+        """Filename suffix reflecting the prompting strategy."""
+        return "two-shot" if self.two_shot else "zero-shot"
 
     @classmethod
     def from_args(cls):
@@ -46,6 +52,12 @@ class Config:
             action="store_true",
             help="Check tokenizer compatibility",
         )
+        parser.add_argument(
+            "--two-shot",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Use two-shot prompting (default). Pass --no-two-shot for zero-shot.",
+        )
         args = parser.parse_args()
 
         config = cls()
@@ -57,6 +69,7 @@ class Config:
         config.batch_size = args.batch_size
         config.models = args.models
         config.check_tokenizers = args.check_tokenizers
+        config.two_shot = args.two_shot
 
         return config
 

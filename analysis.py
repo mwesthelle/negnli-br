@@ -83,16 +83,26 @@ def get_human_readable_model_name(model_name: str) -> str:
     return f"{parts[0]} {' '.join(formatted)}"
 
 
-def make_logits_filename(model_name: str, negation_type: str) -> str:
-    return f"logits_{negation_type}_{model_name}.safetensors"
+def make_logits_filename(
+    model_name: str, negation_type: str, prompt_suffix: str
+) -> str:
+    return f"logits_{negation_type}_{model_name}_{prompt_suffix}.safetensors"
 
 
-def make_hidden_states_filename(model_name: str, negation_type: str) -> str:
-    return f"last_hidden_states_{negation_type}_{model_name}.safetensors"
+def make_hidden_states_filename(
+    model_name: str, negation_type: str, prompt_suffix: str
+) -> str:
+    return (
+        f"last_hidden_states_{negation_type}_{model_name}_{prompt_suffix}"
+        ".safetensors"
+    )
 
 
 def load_model_tensors(
-    normalized_name: str, input_dir: str, device: torch.device
+    normalized_name: str,
+    input_dir: str,
+    device: torch.device,
+    prompt_suffix: str,
 ) -> dict[str, dict[str, torch.Tensor]]:
     """Load all logits and hidden-state tensors for a single model.
 
@@ -102,10 +112,11 @@ def load_model_tensors(
     tensors: dict[str, dict[str, torch.Tensor]] = {}
     for neg_type in NEGATION_TYPES:
         logits = load_st_from_file(
-            make_logits_filename(normalized_name, neg_type), input_dir
+            make_logits_filename(normalized_name, neg_type, prompt_suffix), input_dir
         ).to(device)
         hidden = load_st_from_file(
-            make_hidden_states_filename(normalized_name, neg_type), input_dir
+            make_hidden_states_filename(normalized_name, neg_type, prompt_suffix),
+            input_dir,
         ).to(device)
         tensors[neg_type] = {"logits": logits, "hidden_states": hidden}
     return tensors
@@ -130,7 +141,9 @@ def compute_accuracy(
 # ---------------------------------------------------------------------------
 
 
-def process_single_model(model_name: str, input_dir: str, device: torch.device) -> dict:
+def process_single_model(
+    model_name: str, input_dir: str, device: torch.device, prompt_suffix: str
+) -> dict:
     """Run the full analysis for a single model and return its results dict."""
     normalized_name = normalize_model_name(model_name)
 
@@ -141,7 +154,7 @@ def process_single_model(model_name: str, input_dir: str, device: torch.device) 
     tokenizer = AutoTokenizer.from_pretrained(model_name, **kwargs)
 
     # Load tensors
-    tensors = load_model_tensors(normalized_name, input_dir, device)
+    tensors = load_model_tensors(normalized_name, input_dir, device, prompt_suffix)
 
     # --- ITE (Individual Treatment Effects) ---
     no_neg_hs = tensors["no_negation"]["hidden_states"]
@@ -304,6 +317,13 @@ def parse_args() -> argparse.Namespace:
         default="output",
         help="Directory for results CSV and plots (default: output)",
     )
+    parser.add_argument(
+        "--two-shot",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Load artifacts produced with two-shot prompting (default). "
+        "Pass --no-two-shot for zero-shot artifacts.",
+    )
     return parser.parse_args()
 
 
@@ -311,13 +331,16 @@ def main():
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    prompt_suffix = "two-shot" if args.two_shot else "zero-shot"
     models = BASE_MODELS + INSTRUCT_MODELS
 
     results = {}
     for model_name in tqdm(models, desc="Processing models"):
         normalized = normalize_model_name(model_name)
         tqdm.write(f"Processing {normalized}...")
-        results[normalized] = process_single_model(model_name, args.input_dir, device)
+        results[normalized] = process_single_model(
+            model_name, args.input_dir, device, prompt_suffix
+        )
         tqdm.write(f"  ✓ Completed {normalized}")
 
     results_df, pretrained_df, instruct_df = build_results_dataframes(

@@ -29,6 +29,7 @@ def main():
     print(f"Output directory: {config.output_dir}")
     print(f"Number of samples: {config.n_samples or 'all'}")
     print(f"Batch size: {config.batch_size}")
+    print(f"Prompt mode: {config.prompt_suffix}")
     print(f"Models to process: {len(config.models)}")
     for model in config.models:
         print(f"  - {model}")
@@ -49,7 +50,7 @@ def main():
 
     # Initialize components
     model_handler = ModelHandler(config.cache_dir)
-    data_processor = DataProcessor(tokenizer=None)  # Will be set per model
+    data_processor = DataProcessor(tokenizer=None, two_shot=config.two_shot)
     analyzer = RepresentationExtractor(config, model_handler, data_processor)
 
     # Run analysis

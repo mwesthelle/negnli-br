@@ -24,6 +24,14 @@ PROMPT_TEMPLATE = Template(
 """).strip("\n")
 )
 
+ZERO_SHOT_PROMPT_TEMPLATE = Template(
+    dedent("""
+    Premissa: $premise
+    Hipótese: $hypothesis
+    A premissa implica a hipótese (Sim/Não)? 
+""").strip("\n")
+)
+
 
 class DataProcessor:
     """Handles data loading, processing, and tokenization."""
@@ -36,8 +44,9 @@ class DataProcessor:
         "non_important_negation",
     ]
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, two_shot: bool = True) -> None:
         self.tokenizer = tokenizer
+        self.two_shot = two_shot
 
     def load_dataset(self, dataset_name: str, n_samples: int | None = None) -> Dataset:
         """Load and prepare the dataset from HuggingFace."""
@@ -73,8 +82,9 @@ class DataProcessor:
 
     def build_row(self, row: dict[str, Any]) -> dict[str, tuple]:
         """Build prompt tuples for each column."""
+        template = PROMPT_TEMPLATE if self.two_shot else ZERO_SHOT_PROMPT_TEMPLATE
         hypothesis = row["hypothesis"]
-        partial_substitute = partial(PROMPT_TEMPLATE.substitute, hypothesis=hypothesis)
+        partial_substitute = partial(template.substitute, hypothesis=hypothesis)
 
         # Build prompts and split into word tuples
         premise_keys = [
