@@ -171,17 +171,34 @@ def load_model_tensors(
     return tensors
 
 
+def load_row_groups(
+    normalized_name: str, input_dir: str, base_ids: pd.Series | None
+) -> np.ndarray | None:
+    """Cluster label (``base_id``) for each output row, for the cluster bootstrap.
+
+    Rows derived from the same base item (e.g. both clause orders) are not
+    independent, so confidence intervals resample whole base items. Returns
+    ``None`` (plain row bootstrap) when the dataset or row ids are unavailable.
+    """
+    ids_file = Path(input_dir) / f"sentence_pair_ids_{normalized_name}.safetensors"
+    if base_ids is None or not ids_file.exists():
+        return None
+    sentence_pair_ids = load_file(str(ids_file))["sentence_pair_ids"].numpy()
+    return base_ids.loc[sentence_pair_ids].to_numpy()
+
+
 def compute_accuracy(
     next_token_ids: torch.Tensor,
     target_token_id: int,
     device: torch.device,
+    groups: np.ndarray | None = None,
 ) -> tuple[torch.Tensor, np.floating, np.floating, np.floating]:
     """Compute accuracy with bootstrap confidence interval.
 
     Returns ``(correctness_mask, mean, ci_low, ci_high)``.
     """
     correctness = (next_token_ids == target_token_id).float().to(device)
-    mean, ci_low, ci_high = bootstrap_ci(correctness)
+    mean, ci_low, ci_high = bootstrap_ci(correctness, groups=groups)
     return correctness, mean, ci_low, ci_high
 
 
@@ -190,10 +207,18 @@ def compute_accuracy(
 # ---------------------------------------------------------------------------
 
 
-def process_single_model(model_name: str, input_dir: str, device: torch.device) -> dict:
+def process_single_model(
+    model_name: str,
+    input_dir: str,
+    device: torch.device,
+    base_ids: pd.Series | None = None,
+) -> dict:
     """Run the full analysis for a single model and return its results dict."""
+    normalized_name = normalize_model_name(model_name)
+
     # Load tensors
     tensors = load_model_tensors(model_name, input_dir, device)
+    groups = load_row_groups(normalized_name, input_dir, base_ids)
 
     # --- ITE (Individual Treatment Effects) ---
     no_neg_hs = tensors["no_negation"]["hidden_states"]
@@ -217,14 +242,14 @@ def process_single_model(model_name: str, input_dir: str, device: torch.device) 
     sim_token_id, nao_token_id = tensors["no_negation"]["answer_token_ids"].tolist()
 
     # --- Accuracies ---
-    is_correct_no_neg, acc_no_neg, acc_no_neg_lo, acc_no_neg_hi = compute_accuracy(
-        next_ids_no_neg, sim_token_id, device
+    _, acc_no_neg, acc_no_neg_lo, acc_no_neg_hi = compute_accuracy(
+        next_ids_no_neg, sim_token_id, device, groups
     )
     is_correct_imp_neg, acc_imp_neg, acc_imp_neg_lo, acc_imp_neg_hi = compute_accuracy(
-        next_ids_imp_neg, nao_token_id, device
+        next_ids_imp_neg, nao_token_id, device, groups
     )
     is_correct_nonimp_neg, acc_nonimp_neg, acc_nonimp_neg_lo, acc_nonimp_neg_hi = (
-        compute_accuracy(next_ids_nonimp_neg, sim_token_id, device)
+        compute_accuracy(next_ids_nonimp_neg, sim_token_id, device, groups)
     )
 
     # Harmonic mean of the three accuracies
@@ -234,9 +259,11 @@ def process_single_model(model_name: str, input_dir: str, device: torch.device) 
         accuracy_harmonic_mean = 0.0
 
     # --- ATE (Average Treatment Effect) ---
-    mean_imp, lo_imp, hi_imp = bootstrap_ci(ite_important - ite_important_baseline)
+    mean_imp, lo_imp, hi_imp = bootstrap_ci(
+        ite_important - ite_important_baseline, groups=groups
+    )
     mean_nonimp, lo_nonimp, hi_nonimp = bootstrap_ci(
-        ite_non_important - ite_non_important_baseline
+        ite_non_important - ite_non_important_baseline, groups=groups
     )
 
     return {
@@ -260,6 +287,7 @@ def process_single_model(model_name: str, input_dir: str, device: torch.device) 
         "n_incorrect_important": int((1 - is_correct_imp_neg).sum().item()),
         "n_correct_non_important": int(is_correct_nonimp_neg.sum().item()),
         "n_incorrect_non_important": int((1 - is_correct_nonimp_neg).sum().item()),
+        "bootstrap_unit": "base_id" if groups is not None else "row",
     }
 
 
@@ -342,6 +370,10 @@ def parse_args() -> argparse.Namespace:
         default="output",
         help="Directory for results CSV and plots (default: output)",
     )
+    parser.add_argument(
+        "--dataset-file",
+        help="Dataset CSV used for extraction; enables bootstrapping by base_id",
+    )
     return parser.parse_args()
 
 
@@ -351,11 +383,20 @@ def main():
 
     models = BASE_MODELS + INSTRUCT_MODELS
 
+    base_ids = None
+    if args.dataset_file:
+        dataset = pd.read_csv(args.dataset_file)
+        base_ids = dataset.set_index("sentence_pair_id")["base_id"]
+    else:
+        print("No --dataset-file given: bootstrapping rows, not base items")
+
     results = {}
     for model_name in tqdm(models, desc="Processing models"):
         normalized = normalize_model_name(model_name)
         tqdm.write(f"Processing {normalized}...")
-        results[normalized] = process_single_model(model_name, args.input_dir, device)
+        results[normalized] = process_single_model(
+            model_name, args.input_dir, device, base_ids
+        )
         tqdm.write(f"  ✓ Completed {normalized}")
 
     results_df, pretrained_df, instruct_df = build_results_dataframes(

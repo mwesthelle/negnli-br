@@ -2,6 +2,7 @@ import os
 
 import altair as alt
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import torch
 from safetensors.torch import load_file
@@ -19,13 +20,21 @@ def load_st_from_file(file_name: str, base_path: str) -> torch.Tensor:
     return data[key]
 
 
-def bootstrap_ci(tensor, n_samples=1000, ci=95):
+def bootstrap_ci(
+    tensor: torch.Tensor,
+    n_samples: int = 1000,
+    ci: int = 95,
+    groups: npt.NDArray[np.intp] | None = None,
+):
     """Compute bootstrap confidence intervals for a tensor.
 
     Args:
         tensor (torch.Tensor): 1-D tensor of numeric values to sample from.
         n_samples (int): Number of bootstrap samples to draw. Default is 1000.
         ci (float): Confidence interval percentage (e.g., 95 for 95%). Default is 95.
+        groups (np.ndarray | None): Optional cluster label per element. When
+            given, whole clusters are resampled (cluster bootstrap), so rows
+            derived from the same item are not treated as independent.
 
     Returns:
         tuple: A 3-tuple (mean, lower, upper) where
@@ -34,6 +43,17 @@ def bootstrap_ci(tensor, n_samples=1000, ci=95):
             upper (float): The upper bound of the confidence interval.
     """
     data = tensor.cpu().type(torch.float32).numpy()
+    if groups is not None:
+        codes = np.unique(groups, return_inverse=True)[1]
+        sums = np.bincount(codes, weights=data)
+        counts = np.bincount(codes)
+        rng = np.random.default_rng()
+        idx = rng.integers(0, len(sums), size=(n_samples, len(sums)))
+        means = sums[idx].sum(axis=1) / counts[idx].sum(axis=1)
+        lower = np.percentile(means, (100 - ci) / 2)
+        upper = np.percentile(means, 100 - (100 - ci) / 2)
+        return np.mean(means), lower, upper
+
     means = []
     for _ in range(n_samples):
         sample = np.random.choice(data, size=len(data), replace=True)
