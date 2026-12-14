@@ -73,6 +73,9 @@ class DataProcessor:
             "premise_with_non_important_negation",
             "hypothesis",
         ]
+        # Keep row identifiers so outputs can be joined back to the dataset
+        if "sentence_pair_id" in dataset.column_names:
+            columns.append("sentence_pair_id")
         dataset = dataset.select_columns(columns)
         dataset = dataset.shuffle(seed=42)
         if n_samples is not None:

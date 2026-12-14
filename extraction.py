@@ -58,6 +58,7 @@ class RepresentationExtractor:
         dataset = self.data_processor.load_dataset(
             self.config.dataset_name, self.config.n_samples, self.config.dataset_file
         )
+        self._save_sentence_pair_ids(dataset, model_name)
 
         # Process dataset through build_row and tokenization
         processed_dataset = dataset.map(self.data_processor.build_row)
@@ -102,6 +103,16 @@ class RepresentationExtractor:
         if model_pbar:
             model_pbar.set_description(f"Cleaning up: {model_path}")
         self.model_handler.delete_model_cache(model_path)
+
+    def _save_sentence_pair_ids(self, dataset, model_name):
+        """Save the dataset row order so outputs can be joined back to the dataset."""
+        if "sentence_pair_id" not in dataset.column_names:
+            return
+        ids = torch.tensor(dataset["sentence_pair_id"], dtype=torch.int64)
+        ids_file = (
+            Path(self.config.output_dir) / f"sentence_pair_ids_{model_name}.safetensors"
+        )
+        save_file({"sentence_pair_ids": ids}, str(ids_file))
 
     def _process_negation_type(self, model, dataloader, negation_type, model_name):
         """Process a specific negation type."""
