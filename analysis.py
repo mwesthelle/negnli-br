@@ -6,11 +6,13 @@ with bootstrap confidence intervals, calculates average treatment effects
 """
 
 import argparse
+import functools
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
+from safetensors.torch import load_file
 from scipy.stats import hmean
 from tqdm.auto import tqdm
 from transformers import AutoTokenizer
@@ -91,23 +93,81 @@ def make_hidden_states_filename(model_name: str, negation_type: str) -> str:
     return f"last_hidden_states_{negation_type}_{model_name}.safetensors"
 
 
+@functools.cache
+def get_answer_token_ids(model_name: str) -> tuple[int, int]:
+    """Token ids for "Sim" and "Não" from the model's tokenizer."""
+    kwargs = {}
+    if model_name.startswith("allenai"):
+        kwargs["add_prefix_space"] = True
+    tokenizer = AutoTokenizer.from_pretrained(model_name, **kwargs)
+
+    sim_token_ids = tokenizer.encode("Sim", add_special_tokens=False)
+    assert len(sim_token_ids) == 1, (
+        f"Expected single token for 'Sim', got {sim_token_ids}"
+    )
+    nao_token_ids = tokenizer.encode("Não", add_special_tokens=False)
+    assert len(nao_token_ids) == 1, (
+        f"Expected single token for 'Não', got {nao_token_ids}"
+    )
+    return sim_token_ids[0], nao_token_ids[0]
+
+
+def load_predictions(
+    file_name: str, input_dir: str, model_name: str
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Load next-token predictions and answer logits from a logits file.
+
+    Supports both extraction output formats:
+
+    - compact: ``topk_ids`` sorted by logit (the argmax is column 0), the
+      ``answer_token_ids`` for "Sim"/"Não" used at extraction time and their
+      ``answer_logits``;
+    - full: a single ``logits`` tensor over the whole vocabulary, in which case
+      the answer token ids come from the tokenizer.
+
+    Returns ``(next_token_ids, answer_token_ids, answer_logits)``, where
+    ``answer_logits`` has shape ``(n, 2)`` with columns ("Sim", "Não").
+    """
+    data = load_file(str(Path(input_dir) / file_name))
+    if "topk_ids" in data:
+        return (
+            data["topk_ids"][:, 0],
+            data["answer_token_ids"],
+            data["answer_logits"].float(),
+        )
+    answer_token_ids = torch.tensor(get_answer_token_ids(model_name))
+    logits = data["logits"]
+    return (
+        torch.argmax(logits, dim=-1),
+        answer_token_ids,
+        logits[:, answer_token_ids].float(),
+    )
+
+
 def load_model_tensors(
-    normalized_name: str, input_dir: str, device: torch.device
+    model_name: str, input_dir: str, device: torch.device
 ) -> dict[str, dict[str, torch.Tensor]]:
-    """Load all logits and hidden-state tensors for a single model.
+    """Load predictions, answer logits and hidden states for a single model.
 
     Returns a nested dict keyed by negation type, each containing
-    ``"logits"`` and ``"hidden_states"`` tensors.
+    ``"next_token_ids"``, ``"answer_token_ids"``, ``"answer_logits"`` and
+    ``"hidden_states"``.
     """
+    normalized_name = normalize_model_name(model_name)
     tensors: dict[str, dict[str, torch.Tensor]] = {}
     for neg_type in NEGATION_TYPES:
-        logits = load_st_from_file(
-            make_logits_filename(normalized_name, neg_type), input_dir
-        ).to(device)
+        next_token_ids, answer_token_ids, answer_logits = load_predictions(
+            make_logits_filename(normalized_name, neg_type), input_dir, model_name
+        )
         hidden = load_st_from_file(
             make_hidden_states_filename(normalized_name, neg_type), input_dir
         ).to(device)
-        tensors[neg_type] = {"logits": logits, "hidden_states": hidden}
+        tensors[neg_type] = {
+            "next_token_ids": next_token_ids.to(device),
+            "answer_token_ids": answer_token_ids,
+            "answer_logits": answer_logits.to(device),
+            "hidden_states": hidden.float(),
+        }
     return tensors
 
 
@@ -132,16 +192,8 @@ def compute_accuracy(
 
 def process_single_model(model_name: str, input_dir: str, device: torch.device) -> dict:
     """Run the full analysis for a single model and return its results dict."""
-    normalized_name = normalize_model_name(model_name)
-
-    # Load tokenizer
-    kwargs = {}
-    if model_name.startswith("allenai"):
-        kwargs["add_prefix_space"] = True
-    tokenizer = AutoTokenizer.from_pretrained(model_name, **kwargs)
-
     # Load tensors
-    tensors = load_model_tensors(normalized_name, input_dir, device)
+    tensors = load_model_tensors(model_name, input_dir, device)
 
     # --- ITE (Individual Treatment Effects) ---
     no_neg_hs = tensors["no_negation"]["hidden_states"]
@@ -159,24 +211,10 @@ def process_single_model(model_name: str, input_dir: str, device: torch.device) 
     )
 
     # --- Predictions ---
-    next_ids_no_neg = torch.argmax(tensors["no_negation"]["logits"], dim=-1)
-    next_ids_imp_neg = torch.argmax(tensors["important_negation"]["logits"], dim=-1)
-    next_ids_nonimp_neg = torch.argmax(
-        tensors["non_important_negation"]["logits"], dim=-1
-    )
-
-    # Token IDs for "Sim" and "Não"
-    sim_token_ids = tokenizer.encode("Sim", add_special_tokens=False)
-    assert len(sim_token_ids) == 1, (
-        f"Expected single token for 'Sim', got {sim_token_ids}"
-    )
-    sim_token_id = sim_token_ids[0]
-
-    nao_token_ids = tokenizer.encode("Não", add_special_tokens=False)
-    assert len(nao_token_ids) == 1, (
-        f"Expected single token for 'Não', got {nao_token_ids}"
-    )
-    nao_token_id = nao_token_ids[0]
+    next_ids_no_neg = tensors["no_negation"]["next_token_ids"]
+    next_ids_imp_neg = tensors["important_negation"]["next_token_ids"]
+    next_ids_nonimp_neg = tensors["non_important_negation"]["next_token_ids"]
+    sim_token_id, nao_token_id = tensors["no_negation"]["answer_token_ids"].tolist()
 
     # --- Accuracies ---
     is_correct_no_neg, acc_no_neg, acc_no_neg_lo, acc_no_neg_hi = compute_accuracy(
