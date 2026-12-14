@@ -8,6 +8,7 @@ class Config:
 
     def __init__(self):
         self.dataset_name: str = "hapaxlegomenon/NegNLI-BR"
+        self.dataset_file: str | None = None
         self.cache_dir: str = ""
         self.output_dir: str = ""
         self.hf_token: str | None = None
@@ -24,6 +25,10 @@ class Config:
             "--dataset",
             default="hapaxlegomenon/NegNLI-BR",
             help="HuggingFace dataset name (default: hapaxlegomenon/NegNLI-BR)",
+        )
+        parser.add_argument(
+            "--dataset-file",
+            help="Local CSV file to use instead of the HuggingFace dataset",
         )
         parser.add_argument(
             "--cache-dir", required=True, help="Directory for HuggingFace cache"
@@ -50,6 +55,7 @@ class Config:
 
         config = cls()
         config.dataset_name = args.dataset
+        config.dataset_file = args.dataset_file
         config.cache_dir = args.cache_dir
         config.output_dir = args.output_dir
         config.hf_token = args.hf_token or os.getenv("HF_TOKEN")

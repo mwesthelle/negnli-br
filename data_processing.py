@@ -39,9 +39,17 @@ class DataProcessor:
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
 
-    def load_dataset(self, dataset_name: str, n_samples: int | None = None) -> Dataset:
-        """Load and prepare the dataset from HuggingFace."""
-        dataset = load_dataset(dataset_name)["train"]
+    def load_dataset(
+        self,
+        dataset_name: str,
+        n_samples: int | None = None,
+        dataset_file: str | None = None,
+    ) -> Dataset:
+        """Load and prepare the dataset from HuggingFace or a local CSV file."""
+        if dataset_file:
+            dataset = load_dataset("csv", data_files=dataset_file)["train"]
+        else:
+            dataset = load_dataset(dataset_name)["train"]
         dataset = dataset.rename_column(
             "premise_with_unimportant_negation",
             "premise_with_non_important_negation",

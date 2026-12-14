@@ -56,7 +56,7 @@ class RepresentationExtractor:
 
         # Load and process dataset
         dataset = self.data_processor.load_dataset(
-            self.config.dataset_name, self.config.n_samples
+            self.config.dataset_name, self.config.n_samples, self.config.dataset_file
         )
 
         # Process dataset through build_row and tokenization
