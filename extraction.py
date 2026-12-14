@@ -74,11 +74,12 @@ class RepresentationExtractor:
         tokenized_dataset = processed_dataset.map(self.data_processor.tokenize_function)
         tokenized_dataset.set_format(type="torch")
 
-        # Create dataloader
+        # Create dataloader. No shuffling: every negation type must iterate rows in
+        # the same order so that row i refers to the same example in every output.
         dataloader = DataLoader(
             tokenized_dataset,
             batch_size=self.config.batch_size,
-            shuffle=True,
+            shuffle=False,
             collate_fn=self.data_processor.collate_fn,
         )
 
