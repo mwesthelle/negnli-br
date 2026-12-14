@@ -9,6 +9,7 @@ import argparse
 import functools
 from pathlib import Path
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import torch
@@ -32,6 +33,13 @@ NEGATION_TYPES = [
 ]
 
 MODEL_FAMILIES = ["gemma-3", "olmo-2", "qwen3", "tucano"]
+
+# Treatment effects: (column prefix, plot title label)
+EFFECT_METRICS = [
+    ("ate", "ATE (Mean Hidden Dim)"),
+    ("shift", "Representation Shift"),
+    ("logit", "Sim−Não Logit Effect"),
+]
 
 BASE_MODELS = [
     "Qwen/Qwen3-1.7B-Base",
@@ -202,6 +210,16 @@ def compute_accuracy(
     return correctness, mean, ci_low, ci_high
 
 
+def effect_columns(prefix: str, importance: str, values, groups) -> dict:
+    """Bootstrap an effect and return it as ``{prefix}_{importance}_*`` columns."""
+    mean, ci_low, ci_high = bootstrap_ci(values, groups=groups)
+    return {
+        f"{prefix}_{importance}_mean": mean,
+        f"{prefix}_{importance}_ci_low": ci_low,
+        f"{prefix}_{importance}_ci_high": ci_high,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Processing functions
 # ---------------------------------------------------------------------------
@@ -213,27 +231,53 @@ def process_single_model(
     device: torch.device,
     base_ids: pd.Series | None = None,
 ) -> dict:
-    """Run the full analysis for a single model and return its results dict."""
+    """Run the full analysis for a single model and return its results dict.
+
+    Three treatment effects are computed for each negation position, each as
+    (negation − original) minus (filler − original), so the filler controls for
+    inserting a word:
+
+    - ``ate``: change in the mean over hidden dimensions of the final hidden
+      state (the original measure; its sign and scale are not comparable across
+      models);
+    - ``shift``: change in the L2 distance of the final hidden state from the
+      original, normalized by the model's mean hidden-state norm;
+    - ``logit``: change in the "Sim" − "Não" logit gap (log-odds of the two
+      answers). Correct behavior is negative for important negation (towards
+      "Não") and zero for unimportant negation.
+    """
     normalized_name = normalize_model_name(model_name)
 
     # Load tensors
     tensors = load_model_tensors(model_name, input_dir, device)
     groups = load_row_groups(normalized_name, input_dir, base_ids)
 
-    # --- ITE (Individual Treatment Effects) ---
-    no_neg_hs = tensors["no_negation"]["hidden_states"]
-    ite_important = torch.mean(
-        tensors["important_negation"]["hidden_states"] - no_neg_hs, dim=-1
-    )
-    ite_important_baseline = torch.mean(
-        tensors["important_filler"]["hidden_states"] - no_neg_hs, dim=-1
-    )
-    ite_non_important = torch.mean(
-        tensors["non_important_negation"]["hidden_states"] - no_neg_hs, dim=-1
-    )
-    ite_non_important_baseline = torch.mean(
-        tensors["non_important_filler"]["hidden_states"] - no_neg_hs, dim=-1
-    )
+    def hidden(neg_type):
+        return tensors[neg_type]["hidden_states"]
+
+    def answer_gap(neg_type):
+        logits = tensors[neg_type]["answer_logits"]
+        return logits[:, 0] - logits[:, 1]
+
+    no_neg_hs = hidden("no_negation")
+    scale = no_neg_hs.norm(dim=-1).mean()
+
+    def shift(neg_type):
+        return (hidden(neg_type) - no_neg_hs).norm(dim=-1) / scale
+
+    effects = {}
+    for importance in ["important", "non_important"]:
+        negation, filler = f"{importance}_negation", f"{importance}_filler"
+        ite_mean_dim = torch.mean(hidden(negation) - no_neg_hs, dim=-1) - torch.mean(
+            hidden(filler) - no_neg_hs, dim=-1
+        )
+        effects |= effect_columns("ate", importance, ite_mean_dim, groups)
+        effects |= effect_columns(
+            "shift", importance, shift(negation) - shift(filler), groups
+        )
+        effects |= effect_columns(
+            "logit", importance, answer_gap(negation) - answer_gap(filler), groups
+        )
 
     # --- Predictions ---
     next_ids_no_neg = tensors["no_negation"]["next_token_ids"]
@@ -258,14 +302,6 @@ def process_single_model(
     else:
         accuracy_harmonic_mean = 0.0
 
-    # --- ATE (Average Treatment Effect) ---
-    mean_imp, lo_imp, hi_imp = bootstrap_ci(
-        ite_important - ite_important_baseline, groups=groups
-    )
-    mean_nonimp, lo_nonimp, hi_nonimp = bootstrap_ci(
-        ite_non_important - ite_non_important_baseline, groups=groups
-    )
-
     return {
         "accuracy_harmonic_mean": accuracy_harmonic_mean,
         "accuracy_no_negation": acc_no_neg,
@@ -277,12 +313,7 @@ def process_single_model(
         "accuracy_non_important_negation": acc_nonimp_neg,
         "accuracy_non_important_negation_ci_low": acc_nonimp_neg_lo,
         "accuracy_non_important_negation_ci_high": acc_nonimp_neg_hi,
-        "ate_important_mean": mean_imp,
-        "ate_important_ci_low": lo_imp,
-        "ate_important_ci_high": hi_imp,
-        "ate_non_important_mean": mean_nonimp,
-        "ate_non_important_ci_low": lo_nonimp,
-        "ate_non_important_ci_high": hi_nonimp,
+        **effects,
         "n_correct_important": int(is_correct_imp_neg.sum().item()),
         "n_incorrect_important": int((1 - is_correct_imp_neg).sum().item()),
         "n_correct_non_important": int(is_correct_nonimp_neg.sum().item()),
@@ -341,16 +372,46 @@ def generate_plots(
     instruct_df: pd.DataFrame,
     output_dir: str,
 ) -> dict:
-    """Generate all ATE plots and return them as a dict."""
+    """Generate plots for every treatment effect and return them as a dict."""
     charts = {}
-    for model_type, df in [("instruct", instruct_df), ("pretrained", pretrained_df)]:
-        for importance in ["important", "non_important"]:
-            is_post_trained = model_type == "instruct"
-            chart = create_ate_plot(
-                df, model_type, importance, is_post_trained, output_dir
-            )
-            charts[f"{model_type}_{importance}"] = chart
+    for metric, metric_label in EFFECT_METRICS:
+        for model_type, df in [
+            ("instruct", instruct_df),
+            ("pretrained", pretrained_df),
+        ]:
+            for importance in ["important", "non_important"]:
+                is_post_trained = model_type == "instruct"
+                chart = create_ate_plot(
+                    df,
+                    model_type,
+                    importance,
+                    is_post_trained,
+                    output_dir,
+                    metric=metric,
+                    metric_label=metric_label,
+                )
+                charts[f"{metric}_{model_type}_{importance}"] = chart
+    save_grid_pdfs(charts, output_dir)
     return charts
+
+
+def save_grid_pdfs(charts: dict, output_dir: str) -> None:
+    """Save each effect's four plots as one 2x2 vector PDF.
+
+    Rows are pretrained and post-trained models; columns are important and
+    unimportant negation. Each panel keeps its own x-axis scale.
+    """
+    for metric, _ in EFFECT_METRICS:
+        rows = [
+            alt.hconcat(
+                *(
+                    charts[f"{metric}_{model_type}_{importance}"]
+                    for importance in ["important", "non_important"]
+                )
+            )
+            for model_type in ["pretrained", "instruct"]
+        ]
+        alt.vconcat(*rows).save(f"{output_dir}/{metric}_grid.pdf")
 
 
 # ---------------------------------------------------------------------------

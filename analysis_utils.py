@@ -64,7 +64,15 @@ def bootstrap_ci(
 
 
 def create_ate_plot(
-    df, model_type, importance, is_post_trained=False, output_dir="plots"
+    df,
+    model_type,
+    importance,
+    is_post_trained=False,
+    output_dir="plots",
+    metric="ate",
+    metric_label="ATE",
+    x_domain=None,
+    label_width=None,
 ):
     """Create and save an ATE (Average Treatment Effect) plot.
 
@@ -80,6 +88,16 @@ def create_ate_plot(
         Whether models are post-trained (affects title).
     output_dir : str
         Directory to save the plots.
+    metric : str
+        Column prefix of the effect to plot (``{metric}_{importance}_mean`` etc.).
+    metric_label : str
+        Name of the effect used in the plot title.
+    x_domain : tuple[float, float] | None
+        Fixed x-axis range, e.g. to share one axis across panels. Defaults to
+        the panel's own CI range extended to include 0.
+    label_width : float | None
+        Minimum width in pixels of the model-label column, so panels with
+        different label lengths come out the same size.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -96,6 +114,7 @@ def create_ate_plot(
             labelFontSize=14,
             labelFontWeight="bold",
             titleFontSize=16,
+            **({"minExtent": label_width} if label_width is not None else {}),
         ),
     )
 
@@ -119,13 +138,16 @@ def create_ate_plot(
     )
 
     # Determine column names based on parameters
-    mean_col = f"ate_{importance}_mean"
-    ci_low_col = f"ate_{importance}_ci_low"
-    ci_high_col = f"ate_{importance}_ci_high"
+    mean_col = f"{metric}_{importance}_mean"
+    ci_low_col = f"{metric}_{importance}_ci_low"
+    ci_high_col = f"{metric}_{importance}_ci_high"
 
-    # Calculate scale domain
-    ci_min = plot_df[ci_low_col].min()
-    ci_max = plot_df[ci_high_col].max()
+    # Calculate scale domain, always including the zero reference line
+    if x_domain is not None:
+        ci_min, ci_max = x_domain
+    else:
+        ci_min = min(plot_df[ci_low_col].min(), 0)
+        ci_max = max(plot_df[ci_high_col].max(), 0)
 
     # Confidence interval rules
     ci_rule = (
@@ -159,20 +181,42 @@ def create_ate_plot(
     # Combine layers
     importance_label = importance.replace("non_", "un").title()
     qualifier = "(Post-trained)" if is_post_trained else "(Pre-trained)"
-    title = f"ATE {importance_label} Negation {qualifier}"
+    title = f"{metric_label} {importance_label} Negation {qualifier}"
+    height = max(300, len(plot_df) * 20)
 
-    chart = (stripes + ci_rule + mean_point + zero_line).properties(
+    effect_chart = (stripes + ci_rule + mean_point + zero_line).properties(
+        width=400, height=height
+    )
+
+    # Accuracy on this panel's negation condition, aligned with the model rows,
+    # so each effect can be read against the model's behaviour
+    acc_y = alt.Y("model:N", sort=y_axis_order, axis=None)
+    acc_stripes = stripes.encode(y=acc_y)
+    acc_text = (
+        alt.Chart(plot_df)
+        .mark_text(fontSize=13, fontWeight="bold")
+        .encode(
+            y=acc_y,
+            text=alt.Text(f"accuracy_{importance}_negation:Q", format=".2f"),
+        )
+    )
+    acc_chart = (acc_stripes + acc_text).properties(
+        width=45,
+        height=height,
+        title=alt.TitleParams(text="Acc.", fontSize=14, fontWeight="bold"),
+        view=alt.ViewConfig(stroke=None),
+    )
+
+    chart = alt.hconcat(effect_chart, acc_chart, spacing=4).properties(
         title=alt.TitleParams(
             text=title,
             fontSize=18,
             fontWeight="bold",
         ),
-        width=400,
-        height=max(300, len(plot_df) * 20),
     )
 
     # Save the plot
-    filename = f"{output_dir}/ate_{model_type}_{importance}.png"
+    filename = f"{output_dir}/{metric}_{model_type}_{importance}.png"
     chart.save(filename, ppi=300)
 
     return chart
