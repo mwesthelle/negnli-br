@@ -82,7 +82,7 @@ rent() {
   # Hours the cap allows, after traffic and a $1 margin
   jq -r "((($CAP_USD-1-.traffic)/.dph)*3600)|floor" <<<"$pick" > state/max_s
   echo "$pick" > state/pick.json
-  vastai create instance "$(jq -r .id <<<"$pick")" --image python:3.13 --disk $DISK --ssh --direct \
+  vastai create instance "$(jq -r .id <<<"$pick")" --image python:3.13-bookworm --disk $DISK --ssh --direct \
     --onstart-cmd 'env >> /etc/environment' --raw > state/create.json || die "create failed: $(cat state/create.json)"
   date +%s > state/t0
   jq -r '.new_contract // empty' state/create.json > state/id
