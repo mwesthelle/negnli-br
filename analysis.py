@@ -103,19 +103,19 @@ def make_hidden_states_filename(model_name: str, negation_type: str) -> str:
 
 @functools.cache
 def get_answer_token_ids(model_name: str) -> tuple[int, int]:
-    """Token ids for "Sim" and "Não" from the model's tokenizer."""
+    """Token ids for " Sim" and " Não" (as they follow the prompt) from the model's tokenizer."""
     kwargs = {}
     if model_name.startswith("allenai"):
         kwargs["add_prefix_space"] = True
     tokenizer = AutoTokenizer.from_pretrained(model_name, **kwargs)
 
-    sim_token_ids = tokenizer.encode("Sim", add_special_tokens=False)
+    sim_token_ids = tokenizer.encode(" Sim", add_special_tokens=False)
     assert len(sim_token_ids) == 1, (
-        f"Expected single token for 'Sim', got {sim_token_ids}"
+        f"Expected single token for ' Sim', got {sim_token_ids}"
     )
-    nao_token_ids = tokenizer.encode("Não", add_special_tokens=False)
+    nao_token_ids = tokenizer.encode(" Não", add_special_tokens=False)
     assert len(nao_token_ids) == 1, (
-        f"Expected single token for 'Não', got {nao_token_ids}"
+        f"Expected single token for ' Não', got {nao_token_ids}"
     )
     return sim_token_ids[0], nao_token_ids[0]
 

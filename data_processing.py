@@ -82,12 +82,11 @@ class DataProcessor:
             dataset = dataset.select(range(n_samples))
         return dataset
 
-    def build_row(self, row: dict[str, Any]) -> dict[str, tuple]:
-        """Build prompt tuples for each column."""
+    def build_row(self, row: dict[str, Any]) -> dict[str, str]:
+        """Build the prompt for each column."""
         hypothesis = row["hypothesis"]
         partial_substitute = partial(PROMPT_TEMPLATE.substitute, hypothesis=hypothesis)
 
-        # Build prompts and split into word tuples
         premise_keys = [
             "premise_without_negation",
             "premise_with_important_filler",
@@ -99,17 +98,16 @@ class DataProcessor:
         result = {}
         for premise_key, result_key in zip(premise_keys, self.VARIANTS):
             prompt = partial_substitute(premise=row[premise_key])
-            result[result_key] = tuple(prompt.split(" "))
+            # No trailing space: the answer token carries its own leading space
+            result[result_key] = prompt.rstrip(" ")
 
         return result
 
-    def tokenize_function(self, example: dict[str, tuple]) -> dict[str, torch.Tensor]:
+    def tokenize_function(self, example: dict[str, str]) -> dict[str, torch.Tensor]:
         """Tokenize all variants of the example."""
         result = {}
         for variant in self.VARIANTS:
-            tokenized = self.tokenizer(
-                example[variant], is_split_into_words=True, return_tensors="pt"
-            )
+            tokenized = self.tokenizer(example[variant], return_tensors="pt")
             result[f"input_ids_{variant}"] = tokenized["input_ids"].squeeze(0)
             result[f"attention_mask_{variant}"] = tokenized["attention_mask"].squeeze(0)
 

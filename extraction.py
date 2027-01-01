@@ -13,8 +13,9 @@ from model_utils import ModelHandler
 
 # Number of highest-scoring vocabulary entries kept per row in the compact logits
 TOP_K = 20
-# Answer words whose logits are always kept, whatever their rank
-ANSWER_WORDS = ("Sim", "Não")
+# Answer words whose logits are always kept, whatever their rank. The leading space
+# matches the prompt, where the answer follows "? "
+ANSWER_WORDS = (" Sim", " Não")
 
 
 def answer_token_ids(tokenizer) -> torch.Tensor:
