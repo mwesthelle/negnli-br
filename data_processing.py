@@ -22,6 +22,9 @@ PROMPT_TEMPLATE = Template(
 """).strip("\n")
 )
 
+# The same question without the two solved examples
+ZERO_SHOT_PROMPT_TEMPLATE = Template(PROMPT_TEMPLATE.template.split("\n\n")[-1])
+
 
 class DataProcessor:
     """Handles data loading, processing, and tokenization."""
@@ -34,8 +37,9 @@ class DataProcessor:
         "non_important_negation",
     ]
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, zero_shot: bool = False):
         self.tokenizer = tokenizer
+        self.template = ZERO_SHOT_PROMPT_TEMPLATE if zero_shot else PROMPT_TEMPLATE
 
     def load_dataset(
         self,
@@ -83,7 +87,7 @@ class DataProcessor:
     def build_row(self, row: dict[str, Any]) -> dict[str, str]:
         """Build the prompt for each column."""
         hypothesis = row["hypothesis"]
-        partial_substitute = partial(PROMPT_TEMPLATE.substitute, hypothesis=hypothesis)
+        partial_substitute = partial(self.template.substitute, hypothesis=hypothesis)
 
         premise_keys = [
             "premise_without_negation",

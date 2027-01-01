@@ -17,6 +17,7 @@ class Config:
         self.models: list[str] = []
         self.check_tokenizers: bool = False
         self.resume: bool = False
+        self.zero_shot: bool = False
 
     @classmethod
     def from_args(cls):
@@ -60,6 +61,12 @@ class Config:
             action="store_true",
             help="Skip models whose output files already exist",
         )
+        parser.add_argument(
+            "--zero-shot",
+            action="store_true",
+            help="Leave the two solved examples out of the prompt; "
+            "outputs go to OUTPUT_DIR/zero-shot",
+        )
         args = parser.parse_args()
 
         config = cls()
@@ -73,6 +80,10 @@ class Config:
         config.models = args.models
         config.check_tokenizers = args.check_tokenizers
         config.resume = args.resume
+        config.zero_shot = args.zero_shot
+        if config.zero_shot:
+            # A separate folder: file names are the same for both prompts
+            config.output_dir = str(Path(args.output_dir) / "zero-shot")
 
         return config
 

@@ -6,11 +6,13 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 HERE=$PWD; mkdir -p state
 . ./config.sh   # REPO, CSV, OUT, CAP_USD (and VAST_API_KEY / HF_TOKEN via ENV_FILE)
+                # Optional: BRANCH, and EXTRA_ARGS for main.py (e.g. --zero-shot)
 set -a; . "$ENV_FILE"; set +a
 VAST_API_KEY="${VAST_API_KEY:-${VASTAI_API_KEY:-${VAST_AI_API_KEY:-}}}"
 HF_TOKEN="${HF_TOKEN:-${HUGGINGFACE_TOKEN:-${HUGGING_FACE_HUB_TOKEN:-}}}"
 export VAST_API_KEY HF_TOKEN
-BRANCH=origin/claude/faster-extraction
+BRANCH="${BRANCH:-origin/claude/faster-extraction}"
+EXTRA_ARGS="${EXTRA_ARGS:-}"
 GB=760            # model downloads, all 26 models
 DISK=350
 WS="${WS:-/workspace}"   # folder on the instance
@@ -36,7 +38,7 @@ check() {
   [[ -n "$HF_TOKEN" ]] || die "no Hugging Face token in the .env file"
   [[ -f "$CSV" ]] || die "dataset not found: $CSV"
   [[ $(python3 -c 'import csv,sys;print(sum(1 for _ in csv.DictReader(open(sys.argv[1],encoding="utf8"))))' "$CSV") == 9350 ]] || die "dataset does not have 9,350 rows"
-  git -C "$REPO" fetch -q origin claude/faster-extraction || die "cannot fetch the branch"
+  git -C "$REPO" fetch -q origin "${BRANCH#origin/}" || die "cannot fetch the branch"
   git -C "$REPO" rev-parse -q --verify $BRANCH >/dev/null || die "branch missing"
   vastai show user --raw | jq -r '"vast.ai credit: $\(.credit)"' || die "the vast.ai key does not work"
   for m in $MODELS; do
@@ -101,6 +103,7 @@ start() {
   git -C "$REPO" archive $BRANCH | tar -x -C state/up/code
   cp "$CSV" state/up/data.csv
   echo "$MODELS" | tr '\n' ' ' > state/up/models
+  echo "$EXTRA_ARGS" > state/up/extra_args
   cat > state/up/job.sh <<'J'
 #!/usr/bin/env bash
 WS=$(cd "$(dirname "$0")" && pwd); cd "$WS/code" && . $WS/.env.sh
@@ -110,7 +113,7 @@ uv run --no-sync python -c "import torch; assert torch.cuda.is_available(); prin
 # --resume makes the second try redo only the models that failed
 for _ in 1 2; do
   uv run --no-sync python main.py --cache-dir $WS/cache --output-dir $WS/out \
-    --dataset-file $WS/data.csv --batch-size 256 --resume --models $(cat $WS/models) && exit 0
+    --dataset-file $WS/data.csv --batch-size 256 --resume $(cat $WS/extra_args) --models $(cat $WS/models) && exit 0
 done
 exit 1
 J
@@ -142,9 +145,9 @@ sync_out() {
 status() {
   local s=$(( $(date +%s) - $(cat state/t0) ))
   jq -r "\"elapsed $((s/60)) min, about \$\($s/3600*.dph*100|round/100) in rent, up to \$\(.traffic*100|round/100) in traffic\"" state/pick.json
-  echo "models finished and copied: $(ls "$OUT"/logits_non_important_negation_*.safetensors 2>/dev/null | wc -l | tr -d ' ') of 26"
+  echo "models finished and copied: $(find "$OUT" -name "logits_non_important_negation_*.safetensors" 2>/dev/null | wc -l | tr -d ' ') of 26"
   [[ -f job.log ]] && tr '\r' '\n' < job.log | grep -E "FAILED|Failed models|Out of memory|complete|Error" | tail -5
-  ls -ltr "$OUT"/logits_non_important_negation_* 2>/dev/null | tail -4
+  ls -ltr "$OUT"/logits_non_important_negation_* "$OUT"/zero-shot/logits_non_important_negation_* 2>/dev/null | tail -4
 }
 
 watch() {   # copies results every 2 minutes and destroys on finish or at the hard stop

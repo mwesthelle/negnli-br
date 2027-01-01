@@ -69,8 +69,8 @@ def length_batches(sequences: list[list[int]], batch_size: int) -> list[list[int
 class RepresentationExtractor:
     """Extracts hidden states and logits from models for NegNLI experiments.
 
-    Every prompt starts with the same few-shot examples, so their key/value cache is
-    computed once per model and reused. Only the last position is projected to the
+    Two-shot prompts all start with the same examples, so the key/value cache of the
+    shared prefix is computed once per model and reused. Only the last position is projected to the
     vocabulary, and the next model downloads while the current one runs.
     """
 
