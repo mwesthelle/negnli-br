@@ -5,8 +5,8 @@ from pathlib import Path
 
 import torch
 import transformers
+from huggingface_hub import list_repo_files, snapshot_download
 from transformers import AutoTokenizer, AutoModelForCausalLM
-
 
 
 class ModelHandler:
@@ -17,27 +17,51 @@ class ModelHandler:
         # Set transformers logging to reduce noise
         transformers.logging.set_verbosity_error()
 
+    def download(self, model_path: str):
+        """Fetch the files that loading needs, without duplicate weight formats."""
+        files = list_repo_files(model_path)
+        weights = (
+            "*.safetensors"
+            if "model.safetensors" in files or ("model.safetensors.index.json" in files)
+            else "pytorch_model*.bin"
+        )
+        snapshot_download(
+            model_path,
+            cache_dir=self.cache_dir or None,
+            allow_patterns=["*.json", "*.txt", "*.model", weights],
+            ignore_patterns=["*/*"],
+        )
+
     def load_model_and_tokenizer(self, model_path: str):
         """Load model and tokenizer with appropriate settings."""
         # Handle different tokenizer requirements
         if model_path.startswith("allenai"):
-            tokenizer = AutoTokenizer.from_pretrained(model_path, add_prefix_space=True)
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_path, add_prefix_space=True, cache_dir=self.cache_dir
+            )
         else:
-            tokenizer = AutoTokenizer.from_pretrained(model_path)
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_path, cache_dir=self.cache_dir
+            )
 
         # Load model with optimized settings
         model = AutoModelForCausalLM.from_pretrained(
             model_path,
-            torch_dtype=torch.bfloat16,
+            dtype=torch.bfloat16,
             device_map="auto",
             cache_dir=self.cache_dir,
         )
 
+        offloaded = {"cpu", "disk"} & set(
+            map(str, getattr(model, "hf_device_map", {}).values())
+        )
+        if torch.cuda.is_available() and offloaded:
+            raise RuntimeError(f"{model_path} does not fit in GPU memory")
+
         return model, tokenizer
 
-    def cleanup_model(self, model):
-        """Clean up model and free device memory."""
-        del model
+    def free_memory(self):
+        """Free device memory held by deleted models."""
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -60,10 +84,10 @@ class ModelHandler:
 
         # Find all directories matching this model in the cache
         # Hugging Face cache uses format: models--{org}--{model}
-        model_cache_prefix = f"models--{model_name_parts}"
+        model_cache_name = f"models--{model_name_parts}"
 
         deleted_count = 0
-        for cached_model_dir in cache_path.glob(f"{model_cache_prefix}*"):
+        for cached_model_dir in cache_path.glob(model_cache_name):
             if cached_model_dir.is_dir():
                 shutil.rmtree(cached_model_dir, ignore_errors=True)
                 if not cached_model_dir.exists():

@@ -13,9 +13,10 @@ class Config:
         self.output_dir: str = ""
         self.hf_token: str | None = None
         self.n_samples: int | None = None
-        self.batch_size: int = 4
+        self.batch_size: int = 128
         self.models: list[str] = []
         self.check_tokenizers: bool = False
+        self.resume: bool = False
 
     @classmethod
     def from_args(cls):
@@ -41,7 +42,10 @@ class Config:
             "--n-samples", type=int, default=None, help="Number of samples to process (default: full dataset)"
         )
         parser.add_argument(
-            "--batch-size", type=int, default=4, help="Batch size for processing"
+            "--batch-size",
+            type=int,
+            default=128,
+            help="Largest batch size; halved automatically when memory runs out",
         )
         parser.add_argument(
             "--models", nargs="+", required=True, help="List of model names to process"
@@ -50,6 +54,11 @@ class Config:
             "--check-tokenizers",
             action="store_true",
             help="Check tokenizer compatibility",
+        )
+        parser.add_argument(
+            "--resume",
+            action="store_true",
+            help="Skip models whose output files already exist",
         )
         args = parser.parse_args()
 
@@ -63,6 +72,7 @@ class Config:
         config.batch_size = args.batch_size
         config.models = args.models
         config.check_tokenizers = args.check_tokenizers
+        config.resume = args.resume
 
         return config
 

@@ -3,9 +3,7 @@ from string import Template
 from textwrap import dedent
 from typing import Any
 
-import torch
 from datasets import load_dataset, Dataset
-from torch.nn.utils.rnn import pad_sequence
 
 
 PROMPT_TEMPLATE = Template(
@@ -103,49 +101,11 @@ class DataProcessor:
 
         return result
 
-    def tokenize_function(self, example: dict[str, str]) -> dict[str, torch.Tensor]:
-        """Tokenize all variants of the example."""
-        result = {}
-        for variant in self.VARIANTS:
-            tokenized = self.tokenizer(example[variant], return_tensors="pt")
-            result[f"input_ids_{variant}"] = tokenized["input_ids"].squeeze(0)
-            result[f"attention_mask_{variant}"] = tokenized["attention_mask"].squeeze(0)
-
-        return result
-
-    def collate_fn(self, batch):
-        """Collate function for DataLoader."""
-        # Initialize lists for each variant
-        collected = {}
-        for variant in self.VARIANTS:
-            collected[f"input_ids_{variant}"] = []
-            collected[f"attention_mask_{variant}"] = []
-
-        # Collect all tensors
-        for example in batch:
-            for variant in self.VARIANTS:
-                collected[f"input_ids_{variant}"].append(
-                    example[f"input_ids_{variant}"]
-                )
-                collected[f"attention_mask_{variant}"].append(
-                    example[f"attention_mask_{variant}"]
-                )
-
-        # Pad sequences
-        result = {}
-        for variant in self.VARIANTS:
-            result[f"input_ids_{variant}"] = pad_sequence(
-                collected[f"input_ids_{variant}"],
-                batch_first=True,
-                padding_value=self.tokenizer.pad_token_id,
-            )
-            result[f"attention_mask_{variant}"] = pad_sequence(
-                collected[f"attention_mask_{variant}"],
-                batch_first=True,
-                padding_value=0,
-            )
-
-        return result
+    def tokenize_prompts(self, dataset: Dataset) -> list[list[int]]:
+        """Token ids of every prompt: all rows of the first variant, then the next."""
+        rows = [self.build_row(row) for row in dataset]
+        prompts = [row[variant] for variant in self.VARIANTS for row in rows]
+        return self.tokenizer(prompts)["input_ids"]
 
 
 def check_tokenizer_compatibility(models):

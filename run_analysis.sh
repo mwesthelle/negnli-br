@@ -27,7 +27,7 @@ python main.py \
     --output-dir "$OUTPUT_DIR" \
     --models $MODELS_STR \
     --n-samples 1000 \
-    --batch-size 4 \
+    --batch-size 128 \
     --check-tokenizers
 
 echo "Analysis complete!"

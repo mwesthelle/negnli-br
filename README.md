@@ -21,7 +21,7 @@ uv run python main.py \
     --cache-dir ./cache \
     --output-dir ./outputs \
     --models allenai/OLMo-2-0425-1B allenai/OLMo-2-0425-1B-SFT \
-    --batch-size 4
+    --batch-size 128
 ```
 
 #### Arguments
@@ -33,7 +33,9 @@ uv run python main.py \
 | `--models` | yes | | Model names to process |
 | `--dataset` | no | `hapaxlegomenon/NegNLI-BR` | HuggingFace dataset name |
 | `--n-samples` | no | all | Number of samples to process |
-| `--batch-size` | no | `4` | Batch size |
+| `--dataset-file` | no | | Local CSV to use instead of `--dataset` |
+| `--batch-size` | no | `128` | Largest batch size; halved automatically when memory runs out |
+| `--resume` | no | | Skip models whose output files already exist |
 | `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
 | `--check-tokenizers` | no | | Verify that "pois" (filler word) tokenizes to the same number of tokens as "não" across all models |
 

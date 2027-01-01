@@ -1,10 +1,12 @@
 """Representation extraction module for NegNLI Lens."""
 
+import copy
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
 from safetensors.torch import save_file
-from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from config import Config
@@ -41,15 +43,36 @@ def compact_logits(
     logits = logits.float()
     topk = torch.topk(logits, TOP_K, dim=-1)
     return {
-        "topk_ids": topk.indices.cpu(),
-        "topk_logits": topk.values.cpu(),
-        "answer_logits": logits[:, answer_ids.to(logits.device)].cpu(),
-        "logsumexp": torch.logsumexp(logits, dim=-1).cpu(),
+        "topk_ids": topk.indices,
+        "topk_logits": topk.values,
+        "answer_logits": logits[:, answer_ids.to(logits.device)],
+        "logsumexp": torch.logsumexp(logits, dim=-1),
     }
 
 
+def length_batches(sequences: list[list[int]], batch_size: int) -> list[list[int]]:
+    """Group sequence indices into batches of equal length, longest first.
+
+    Equal lengths mean no padding. Longest first surfaces out-of-memory errors at the
+    start of a model instead of at the end.
+    """
+    by_length: dict[int, list[int]] = {}
+    for index, sequence in enumerate(sequences):
+        by_length.setdefault(len(sequence), []).append(index)
+    return [
+        by_length[length][start : start + batch_size]
+        for length in sorted(by_length, reverse=True)
+        for start in range(0, len(by_length[length]), batch_size)
+    ]
+
+
 class RepresentationExtractor:
-    """Extracts hidden states and logits from models for NegNLI experiments."""
+    """Extracts hidden states and logits from models for NegNLI experiments.
+
+    Every prompt starts with the same few-shot examples, so their key/value cache is
+    computed once per model and reused. Only the last position is projected to the
+    vocabulary, and the next model downloads while the current one runs.
+    """
 
     def __init__(
         self, config: Config, model_handler: ModelHandler, data_processor: DataProcessor
@@ -57,95 +80,60 @@ class RepresentationExtractor:
         self.config = config
         self.model_handler = model_handler
         self.data_processor = data_processor
-        self.device: torch.device | None = None
 
-        # Define which negation types to process
-        self.negation_type_to_tensors = {
-            "no_negation": {
-                "input_ids": "input_ids_no_negation",
-                "attention_mask": "attention_mask_no_negation",
-            },
-            "important_filler": {
-                "input_ids": "input_ids_important_filler",
-                "attention_mask": "attention_mask_important_filler",
-            },
-            "non_important_filler": {
-                "input_ids": "input_ids_non_important_filler",
-                "attention_mask": "attention_mask_non_important_filler",
-            },
-            "important_negation": {
-                "input_ids": "input_ids_important_negation",
-                "attention_mask": "attention_mask_important_negation",
-            },
-            "non_important_negation": {
-                "input_ids": "input_ids_non_important_negation",
-                "attention_mask": "attention_mask_non_important_negation",
-            },
+    def output_files(self, model_path: str) -> dict[str, tuple[Path, Path]]:
+        """Hidden state and logits files of a model, keyed by negation type."""
+        name = self.model_handler.get_model_name(model_path)
+        out = Path(self.config.output_dir)
+        return {
+            variant: (
+                out / f"last_hidden_states_{variant}_{name}.safetensors",
+                out / f"logits_{variant}_{name}.safetensors",
+            )
+            for variant in self.data_processor.VARIANTS
         }
 
-    def process_model(self, model_path: str, model_pbar=None):
-        """Process a single model through the analysis pipeline."""
-        if model_pbar:
-            model_pbar.set_description(f"Processing: {model_path}")
+    def is_done(self, model_path: str) -> bool:
+        return all(
+            file.exists()
+            for files in self.output_files(model_path).values()
+            for file in files
+        )
 
-        # Load model and tokenizer
+    def process_model(self, model_path: str):
+        """Run every prompt variant of the dataset through one model."""
         model, tokenizer = self.model_handler.load_model_and_tokenizer(model_path)
-        model_name = self.model_handler.get_model_name(model_path)
-        self.device = next(model.parameters()).device
-        self.answer_ids = answer_token_ids(tokenizer)
+        try:
+            answer_ids = answer_token_ids(tokenizer)
+            self.data_processor.tokenizer = tokenizer
+            dataset = self.data_processor.load_dataset(
+                self.config.dataset_name,
+                self.config.n_samples,
+                self.config.dataset_file,
+            )
+            self._save_sentence_pair_ids(
+                dataset, self.model_handler.get_model_name(model_path)
+            )
+            # All variants in one list: rows of the first variant, then the second...
+            sequences = self.data_processor.tokenize_prompts(dataset)
+            hidden_states, logits = self._run(model, sequences, answer_ids)
+        finally:
+            # Drop the last reference first, or the weights stay in GPU memory
+            del model
+            self.model_handler.free_memory()
 
-        # Setup data processor with tokenizer
-        self.data_processor.tokenizer = tokenizer
-
-        # Load and process dataset
-        dataset = self.data_processor.load_dataset(
-            self.config.dataset_name, self.config.n_samples, self.config.dataset_file
-        )
-        self._save_sentence_pair_ids(dataset, model_name)
-
-        # Process dataset through build_row and tokenization
-        processed_dataset = dataset.map(self.data_processor.build_row)
-        processed_dataset = processed_dataset.remove_columns(
-            [
-                "premise_without_negation",
-                "premise_with_important_filler",
-                "premise_with_non_important_filler",
-                "premise_with_important_negation",
-                "premise_with_non_important_negation",
-            ]
-        )
-
-        tokenized_dataset = processed_dataset.map(self.data_processor.tokenize_function)
-        tokenized_dataset.set_format(type="torch")
-
-        # Create dataloader. No shuffling: every negation type must iterate rows in
-        # the same order so that row i refers to the same example in every output.
-        dataloader = DataLoader(
-            tokenized_dataset,
-            batch_size=self.config.batch_size,
-            shuffle=False,
-            collate_fn=self.data_processor.collate_fn,
-        )
-
-        # Process each negation type
-        negation_pbar = tqdm(
-            self.negation_type_to_tensors.keys(),
-            desc="Negation types",
-            leave=False,
-            position=1,
-        )
-        for negation_type in negation_pbar:
-            negation_pbar.set_description(f"  {negation_type}")
-            self._process_negation_type(model, dataloader, negation_type, model_name)
-        negation_pbar.close()
-
-        # Cleanup
-        self.model_handler.cleanup_model(model)
-
-        # Delete cached model files from disk
-        if model_pbar:
-            model_pbar.set_description(f"Cleaning up: {model_path}")
-        self.model_handler.delete_model_cache(model_path)
+        n_rows = len(dataset)
+        for i, files in enumerate(self.output_files(model_path).values()):
+            rows = slice(i * n_rows, (i + 1) * n_rows)
+            tensors = {key: value[rows].clone() for key, value in logits.items()}
+            tensors["answer_token_ids"] = answer_ids
+            for file, data in zip(
+                files, ({"hidden_states": hidden_states[rows].clone()}, tensors)
+            ):
+                # Rename when complete, so --resume never trusts a partial file
+                partial_file = file.with_suffix(".partial")
+                save_file(data, str(partial_file))
+                partial_file.replace(file)
 
     def _save_sentence_pair_ids(self, dataset, model_name):
         """Save the dataset row order so outputs can be joined back to the dataset."""
@@ -157,77 +145,98 @@ class RepresentationExtractor:
         )
         save_file({"sentence_pair_ids": ids}, str(ids_file))
 
-    def _process_negation_type(self, model, dataloader, negation_type, model_name):
-        """Process a specific negation type."""
-        all_last_hidden_states = []
-        all_compact_logits = []
+    @torch.inference_mode()
+    def _run(
+        self, model, sequences: list[list[int]], answer_ids: torch.Tensor
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Final hidden state and compact logits at the last token of each sequence."""
+        model.eval()
+        device = next(model.parameters()).device
+        prefix = os.path.commonprefix(sequences)
+        # At least one token per sequence must go through the model
+        prefix = prefix[: min(map(len, sequences)) - 1]
+        prefix_cache = None
+        if prefix:
+            prefix_cache = model(
+                torch.tensor([prefix], device=device), use_cache=True, logits_to_keep=1
+            ).past_key_values
 
-        tensor_keys = self.negation_type_to_tensors[negation_type]
+        def forward(indices):
+            input_ids = torch.tensor(
+                [sequences[i][len(prefix) :] for i in indices], device=device
+            )
+            cache = copy.deepcopy(prefix_cache)
+            if cache is not None:
+                cache.batch_repeat_interleave(len(indices))
+            # The base model returns the final (normalized) state without keeping the
+            # states of every layer
+            hidden = model.model(
+                input_ids=input_ids, past_key_values=cache, use_cache=cache is not None
+            ).last_hidden_state[:, -1]
+            return hidden, compact_logits(model.lm_head(hidden), answer_ids)
 
-        for batch in tqdm(dataloader, desc="    Batches", leave=False, position=2):
-            with torch.inference_mode():
-                input_ids = batch[tensor_keys["input_ids"]].to(self.device)
-                attention_mask = batch[tensor_keys["attention_mask"]].to(self.device)
+        order, hidden_states, logits = [], [], []
+        pending = length_batches(sequences, self.config.batch_size)[::-1]
+        with tqdm(total=len(sequences), desc="  Prompts", leave=False) as progress:
+            while pending:
+                indices = pending.pop()
+                try:
+                    hidden, compact = forward(indices)
+                except torch.OutOfMemoryError:
+                    if len(indices) == 1:
+                        raise
+                    half = len(indices) // 2
+                    print(f"  Out of memory: using batches of at most {half}")
+                    pending = [
+                        batch[start : start + half]
+                        for batch in [*pending, indices]
+                        for start in range(0, len(batch), half)
+                    ]
+                    torch.cuda.empty_cache()
+                    continue
+                order.extend(indices)
+                hidden_states.append(hidden)
+                logits.append(compact)
+                progress.update(len(indices))
 
-                # Forward pass
-                batch_outputs = model(
-                    input_ids,
-                    attention_mask=attention_mask,
-                    output_hidden_states=True,
-                    output_logits=True,
-                )
-
-                # Get indices of last tokens before padding
-                seq_lengths = attention_mask.sum(dim=1)
-                last_indices = seq_lengths - 1
-                batch_indices = torch.arange(input_ids.size(0), device=self.device)
-
-                # Extract last-layer hidden states and compact logits
-                last_hidden_states = batch_outputs.hidden_states[-1]
-                all_last_hidden_states.append(
-                    last_hidden_states[batch_indices, last_indices].cpu()
-                )
-                all_compact_logits.append(
-                    compact_logits(
-                        batch_outputs.logits[batch_indices, last_indices],
-                        self.answer_ids,
-                    )
-                )
-
-                # Clear memory
-                del batch_outputs, last_hidden_states
-                torch.cuda.empty_cache()
-
-        # Save results
-        output_path = Path(self.config.output_dir)
-
-        all_last_hidden_states = torch.cat(all_last_hidden_states, dim=0).cpu()
-        hidden_states_file = (
-            output_path / f"last_hidden_states_{negation_type}_{model_name}.safetensors"
-        )
-        save_file({"hidden_states": all_last_hidden_states}, str(hidden_states_file))
-
-        logits_tensors = {
-            key: torch.cat([batch[key] for batch in all_compact_logits], dim=0)
-            for key in all_compact_logits[0]
+        # Back to the original sequence order
+        restore = torch.argsort(torch.tensor(order))
+        return torch.cat(hidden_states).cpu()[restore], {
+            key: torch.cat([batch[key] for batch in logits]).cpu()[restore]
+            for key in logits[0]
         }
-        logits_tensors["answer_token_ids"] = self.answer_ids
-        logits_file = output_path / f"logits_{negation_type}_{model_name}.safetensors"
-        save_file(logits_tensors, str(logits_file))
-
-        torch.cuda.empty_cache()
 
     def run_analysis(self):
         """Run the complete analysis pipeline."""
-        print(f"Starting analysis with {len(self.config.models)} models")
+        models = self.config.models
+        if self.config.resume:
+            models = [m for m in models if not self.is_done(m)]
+            print(f"Resuming: {len(self.config.models) - len(models)} models are done")
+        print(f"Starting analysis with {len(models)} models")
         n = self.config.n_samples
         print(f"Processing {n} samples each" if n else "Processing full dataset")
         print(f"Output directory: {self.config.output_dir}")
         print()
 
-        model_pbar = tqdm(self.config.models, desc="Models", position=0)
-        for model_path in model_pbar:
-            self.process_model(model_path, model_pbar=model_pbar)
-        model_pbar.close()
+        failed = []
+        with ThreadPoolExecutor(max_workers=1) as downloader:
+            downloads = {}
+            for i, model_path in enumerate(tqdm(models, desc="Models")):
+                # Keep one model ahead, so the GPU does not wait for the network
+                for path in models[i : i + 2]:
+                    if path not in downloads:
+                        downloads[path] = downloader.submit(
+                            self.model_handler.download, path
+                        )
+                try:
+                    downloads[model_path].result()
+                    self.process_model(model_path)
+                except Exception as error:
+                    # One bad model must not waste the rest of a paid run
+                    print(f"  FAILED {model_path}: {type(error).__name__}: {error}")
+                    failed.append(model_path)
+                self.model_handler.delete_model_cache(model_path)
 
+        if failed:
+            raise SystemExit(f"\nFailed models: {' '.join(failed)}")
         print("\nAnalysis complete!")
