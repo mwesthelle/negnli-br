@@ -1,0 +1,4 @@
+build/
+negnli_cache/
+__marimo__/
+.pytest_cache/

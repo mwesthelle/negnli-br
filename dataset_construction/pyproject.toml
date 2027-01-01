@@ -1,0 +1,53 @@
+[project]
+name = "negnli-dataset"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "attrs>=25.4.0",
+    "datasets>=4.5.0",
+    "fastexcel>=0.18.0",
+    "jupyter>=1.1.1",
+    "marimo>=0.25.2",
+    "polars>=1.35.2",
+    "sentence-transformers>=5.2.3",
+    "stanza>=1.11.0",
+]
+
+[project.optional-dependencies]
+screening = ["transformers>=4.44"]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.39",
+    "black>=24.10",
+    "pandas-stubs>=2.3",
+    "pytest>=8.3",
+    "ruff>=0.14.7",
+    "ty>=0.0.1a29",
+]
+
+[tool.basedpyright]
+include = ["negnli", "tests", "audit_syntactic_filter.py"]
+stubPath = "typings"
+pythonVersion = "3.13"
+typeCheckingMode = "standard"
+
+# `stanza`, `datasets` and `transformers` ship no type information; the stubs in
+# `typings/` cover the surface this project touches, which is why the boundary
+# code below can stay annotated.
+reportMissingTypeStubs = false
+
+# Worth keeping on above `standard`: these catch real mistakes rather than
+# arguing with pandas' inference.
+reportImplicitOverride = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportPrivateLocalImportUsage = "error"
+
+[tool.black]
+line-length = 88
+target-version = ["py313"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
