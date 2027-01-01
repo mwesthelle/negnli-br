@@ -32,6 +32,7 @@ uv run python main.py \
 | `--output-dir` | yes | | Directory for safetensors output |
 | `--models` | yes | | Model names to process |
 | `--dataset` | no | `hapaxlegomenon/NegNLI-BR` | HuggingFace dataset name |
+| `--dataset-file` | no | | Local CSV to use instead of `--dataset` |
 | `--n-samples` | no | all | Number of samples to process |
 | `--batch-size` | no | `4` | Batch size |
 | `--hf-token` | no | `$HF_TOKEN` | HuggingFace token |
@@ -44,9 +45,23 @@ Compute accuracies, treatment effects, and generate plots from the extraction ou
 ```bash
 uv run python analysis.py \
     --input-dir ./outputs \
-    --output-dir ./results
+    --output-dir ./results \
+    --models allenai/OLMo-2-0425-1B allenai/OLMo-2-0425-1B-SFT
 ```
+
+Pass the same models you extracted. Without `--models`, the analysis expects outputs for all 26 models in the paper. If any requested model is missing files, it lists them and stops before computing anything.
+
+#### Arguments
+
+| Argument | Required | Default | Description |
+|---|---|---|---|
+| `--input-dir` | yes | | Directory with the extraction outputs |
+| `--output-dir` | no | `output` | Directory for the results CSV and plots |
+| `--models` | no | all 26 | Models to analyze, from the lists in `analysis.py` |
+| `--dataset-file` | no | | CSV used for extraction, with `sentence_pair_id` and `base_id` columns |
+
+With `--dataset-file`, confidence intervals resample whole base items, because rows built from the same item are not independent. Without it, they resample single rows. The Hugging Face copy has no `base_id` column, so grouped intervals need a local CSV that does. To get grouped intervals, pass the same CSV as `--dataset-file` to both `main.py` and `analysis.py`. The `bootstrap_unit` column of `results.csv` records which was used.
 
 This produces:
 - `results.csv` with per-model accuracy metrics, bootstrap CIs, and ATE statistics
-- ATE plots in `results/plots/`
+- Treatment effect plots in `results/plots/`

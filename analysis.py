@@ -220,6 +220,29 @@ def effect_columns(prefix: str, importance: str, values, groups) -> dict:
     }
 
 
+def check_inputs(models: list[str], input_dir: str) -> None:
+    """Exit before any computation if a requested model lacks extraction files."""
+    missing = {}
+    for model in models:
+        name = normalize_model_name(model)
+        files = [
+            make_filename(name, neg_type)
+            for neg_type in NEGATION_TYPES
+            for make_filename in (make_logits_filename, make_hidden_states_filename)
+        ]
+        absent = [f for f in files if not (Path(input_dir) / f).exists()]
+        if absent:
+            missing[model] = (len(absent), len(files))
+    if missing:
+        lines = [f"  {m}: {n} of {total} files" for m, (n, total) in missing.items()]
+        raise SystemExit(
+            f"Missing extraction outputs in {input_dir} for {len(missing)} of "
+            f"{len(models)} models:\n" + "\n".join(lines) + "\n"
+            "Run main.py for these models, or pass --models with only the models "
+            "you extracted."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Processing functions
 # ---------------------------------------------------------------------------
@@ -432,6 +455,14 @@ def parse_args() -> argparse.Namespace:
         help="Directory for results CSV and plots (default: output)",
     )
     parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=BASE_MODELS + INSTRUCT_MODELS,
+        default=BASE_MODELS + INSTRUCT_MODELS,
+        metavar="MODEL",
+        help="Models to analyze (default: all models in the paper)",
+    )
+    parser.add_argument(
         "--dataset-file",
         help="Dataset CSV used for extraction; enables bootstrapping by base_id",
     )
@@ -442,11 +473,18 @@ def main():
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    models = BASE_MODELS + INSTRUCT_MODELS
+    models = args.models
+    check_inputs(models, args.input_dir)
 
     base_ids = None
     if args.dataset_file:
         dataset = pd.read_csv(args.dataset_file)
+        absent = {"sentence_pair_id", "base_id"} - set(dataset.columns)
+        if absent:
+            raise SystemExit(
+                f"{args.dataset_file} has no {', '.join(sorted(absent))} column; "
+                "omit --dataset-file to bootstrap rows instead of base items."
+            )
         base_ids = dataset.set_index("sentence_pair_id")["base_id"]
     else:
         print("No --dataset-file given: bootstrapping rows, not base items")
