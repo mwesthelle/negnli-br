@@ -156,8 +156,12 @@ watch() {   # copies results every 2 minutes and destroys on finish or at the ha
     sync_out; local code; code=$(remote "cat $WS/job.done 2>/dev/null")
     if [[ -n "$code" ]]; then
       echo "job exited $code"
-      for _ in 1 2 3 4 5; do sync_out && break; sleep 20; done && destroy && echo "$code" > state/finished
-      status; return
+      # Destroy only after a full copy; otherwise keep trying until the hard stop
+      if sync_out; then
+        destroy && echo "$code" > state/finished
+        status; return
+      fi
+      echo "copy failed, trying again"
     fi
     if (( $(date +%s) - $(cat state/t0) > $(cat state/max_s) )); then
       echo "HARD STOP: cost cap reached"; sync_out; destroy; echo cap > state/finished; status; return
